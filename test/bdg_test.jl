@@ -163,14 +163,55 @@ end
     @test op_large.N == Nlarge
 end
 
+const BdG_SCF_N = 4
+const BdG_SCF_H = first(ring_model(BdG_SCF_N; t = 1.0))
+const BdG_SCF_MU = -1.0
+const BdG_SCF_U = 3.0
+const BdG_SCF_BETA = 10.0
+const BdG_SCF_N_INITIAL = 0.5
+const BdG_SCF_DELTA_INITIAL = 0.1 + 0.0im
+
+function bdg_scf_inputs()
+    return (
+        N = BdG_SCF_N,
+        h = BdG_SCF_H,
+        mu = BdG_SCF_MU,
+        U = fill(BdG_SCF_U, BdG_SCF_N),
+        beta = BdG_SCF_BETA,
+        n_initial = fill(BdG_SCF_N_INITIAL, BdG_SCF_N),
+        Delta_initial = fill(BdG_SCF_DELTA_INITIAL, BdG_SCF_N),
+    )
+end
+
+const BdG_LINEAR_SCF_CACHE = Ref{Any}(nothing)
+
+# Build the baseline inside a consuming testset so setup errors stay local.
+function bdg_linear_scf_baseline()
+    BdG_LINEAR_SCF_CACHE[] !== nothing && return BdG_LINEAR_SCF_CACHE[]
+    (; h, mu, U, beta, n_initial, Delta_initial) = bdg_scf_inputs()
+    op = KPM.BdGOperator(h; mu = mu, U = U, n = n_initial, Delta = Delta_initial)
+    result = KPM.bdg_solve!(
+        op;
+        beta = beta,
+        NC = 512,
+        mix = 0.3,
+        tol_delta = 1e-9,
+        tol_n = 1e-9,
+        maxiter = 400,
+    )
+    baseline = (
+        Delta = copy(op.Δ),
+        n = copy(op.n),
+        converged = result.converged,
+        iterations = result.iterations,
+    )
+    BdG_LINEAR_SCF_CACHE[] = baseline
+    return baseline
+end
+
 @testset "self-consistency: fixed point, seeds, U=0, phase, restart" begin
-    N = 4
-    h, _, _ = ring_model(N; t = 1.0)
-    mu = -1.0
-    U = fill(3.0, N)
-    beta = 10.0
-    n_initial = fill(0.5, N)
-    Delta_initial = fill(0.1 + 0.0im, N)
+    (; N, h, mu, U, beta, n_initial, Delta_initial) = bdg_scf_inputs()
+    baseline = bdg_linear_scf_baseline()
 
     # Dense ED reference for the same linearly mixed fixed-point map.
     n_ed = copy(n_initial)
@@ -199,27 +240,17 @@ end
     end
     @test max(res_delta, res_n) < 1e-12
 
-    op_b = KPM.BdGOperator(h; mu = mu, U = U, n = n_initial, Delta = Delta_initial)
-    res_b = KPM.bdg_solve!(
-        op_b;
-        beta = beta,
-        NC = 512,
-        mix = 0.3,
-        tol_delta = 1e-9,
-        tol_n = 1e-9,
-        maxiter = 400,
-    )
-    @test res_b.converged
-    @test maximum(abs.(op_b.Δ .- sum(op_b.Δ) / N)) < 1e-8
-    @test maximum(abs.(op_b.n .- sum(op_b.n) / N)) < 1e-8
-    err_delta = maximum(abs.(abs.(op_b.Δ) .- abs.(Delta_ed)))
-    err_n = abs(sum(op_b.n) / N - sum(n_ed) / N)
+    @test baseline.converged
+    @test maximum(abs.(baseline.Delta .- sum(baseline.Delta) / N)) < 1e-8
+    @test maximum(abs.(baseline.n .- sum(baseline.n) / N)) < 1e-8
+    err_delta = maximum(abs.(abs.(baseline.Delta) .- abs.(Delta_ed)))
+    err_n = abs(sum(baseline.n) / N - sum(n_ed) / N)
     println("SCF calibration: Delta=$(err_delta), n=$(err_n)")
     TOL_SCF_DELTA = 2e-3
     TOL_SCF_N = 2e-3
-    @test abs.(op_b.Δ) ≈ abs.(Delta_ed) rtol=TOL_SCF_DELTA
-    @test sum(op_b.n) / N ≈ sum(n_ed) / N rtol=TOL_SCF_N
-    @test abs(op_b.Δ[1]) > 0.1
+    @test abs.(baseline.Delta) ≈ abs.(Delta_ed) rtol=TOL_SCF_DELTA
+    @test sum(baseline.n) / N ≈ sum(n_ed) / N rtol=TOL_SCF_N
+    @test abs(baseline.Delta[1]) > 0.1
 
     op_seed =
         KPM.BdGOperator(h; mu = mu, U = U, n = n_initial, Delta = fill(0.4 - 0.2im, N))
@@ -233,8 +264,8 @@ end
         maxiter = 1200,
     )
     @test res_seed.converged
-    @test abs.(op_seed.Δ) ≈ abs.(op_b.Δ) atol=1e-6 rtol=0
-    @test op_seed.n ≈ op_b.n atol=1e-6 rtol=0
+    @test abs.(op_seed.Δ) ≈ abs.(baseline.Delta) atol=1e-6 rtol=0
+    @test op_seed.n ≈ baseline.n atol=1e-6 rtol=0
 
     phi = 0.9
     op_phase = KPM.BdGOperator(
@@ -254,9 +285,9 @@ end
         maxiter = 400,
     )
     @test res_phase.converged
-    @test abs.(op_phase.Δ) ≈ abs.(op_b.Δ) atol=1e-6 rtol=0
-    @test op_phase.n ≈ op_b.n atol=1e-6 rtol=0
-    phase_error = angle(exp(im * (angle(op_phase.Δ[1]) - angle(op_b.Δ[1]) - phi)))
+    @test abs.(op_phase.Δ) ≈ abs.(baseline.Delta) atol=1e-6 rtol=0
+    @test op_phase.n ≈ baseline.n atol=1e-6 rtol=0
+    phase_error = angle(exp(im * (angle(op_phase.Δ[1]) - angle(baseline.Delta[1]) - phi)))
     @test phase_error ≈ 0.0 atol=1e-3
 
     op_u0 =
@@ -709,25 +740,9 @@ end
 end
 
 @testset "Anderson mixing: same fixed point, fewer iterations" begin
-    N = 4
-    h, _, _ = ring_model(N; t = 1.0)
-    mu = -1.0
-    U = fill(3.0, N)
-    beta = 10.0
-    n_initial = fill(0.5, N)
-    Delta_initial = fill(0.1 + 0.0im, N)
-
-    op_lin = KPM.BdGOperator(h; mu = mu, U = U, n = n_initial, Delta = Delta_initial)
-    res_lin = KPM.bdg_solve!(
-        op_lin;
-        beta = beta,
-        NC = 512,
-        mix = 0.3,
-        tol_delta = 1e-9,
-        tol_n = 1e-9,
-        maxiter = 400,
-    )
-    @test res_lin.converged
+    (; h, mu, U, beta, n_initial, Delta_initial) = bdg_scf_inputs()
+    baseline = bdg_linear_scf_baseline()
+    @test baseline.converged
 
     # Tightened safeguards (delay=10, max_step=20): with the loose defaults
     # this small-seed fixture is basin-marginal — ulp-level GPU kernel
@@ -749,12 +764,12 @@ end
         maxiter = 400,
     )
     println(
-        "mixing iterations: linear=$(res_lin.iterations), anderson=$(res_and.iterations)",
+        "mixing iterations: linear=$(baseline.iterations), anderson=$(res_and.iterations)",
     )
     @test res_and.converged
-    @test abs.(op_and.Δ) ≈ abs.(op_lin.Δ) atol=1e-6 rtol=0
-    @test op_and.n ≈ op_lin.n atol=1e-6 rtol=0
-    @test res_and.iterations < res_lin.iterations
+    @test abs.(op_and.Δ) ≈ abs.(baseline.Delta) atol=1e-6 rtol=0
+    @test op_and.n ≈ baseline.n atol=1e-6 rtol=0
+    @test res_and.iterations < baseline.iterations
 
     # frozen-density path
     op_and_nd = KPM.BdGOperator(h; mu = mu, U = U, n = n_initial, Delta = Delta_initial)

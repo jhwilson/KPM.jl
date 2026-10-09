@@ -26,15 +26,15 @@ for kernel in [
     @test mu_1d_tilde[1] == 1 < mu_1d_tilde[2] # first term should be 1, and second term (after applying hn) should be larger than first 
     @test mu_1d_tilde[NC] < (2/NC) # all kernel should have very small last term, not larger than 1/NC *usually*
     @test all(mu_1d_tilde[2:(end-1)] .> mu_1d_tilde[3:end]) # kernel should be damping by NC.
-
-    mu_3d_tilde = KPM.maybe_to_host(
-        KPM.muND_apply_kernel_and_h(mu_3d, NC, KPM.JacksonKernel; dims = [1, 2, 3]),
-    )
-    @test all(imag(mu_3d_tilde) .≈ 0) # stays real
-    mu_3d_tilde = real(mu_3d_tilde)
-    @test all(mu_3d_tilde[1, :, :] .== mu_3d_tilde[:, 1, :] .== mu_3d_tilde[:, :, 1]) # should be symmetric
-    @test all(
-        mu_3d_tilde[1, :, :]/mu_3d_tilde[1, 1, 1] .≈
-        mu_3d_tilde[2, :, :]/mu_3d_tilde[2, 1, 1],
-    )
 end
+
+mu_3d_tilde = KPM.maybe_to_host(
+    KPM.muND_apply_kernel_and_h(mu_3d, NC, KPM.JacksonKernel; dims = [1, 2, 3]),
+)
+@test all(imag(mu_3d_tilde) .≈ 0) # stays real
+mu_3d_tilde = real(mu_3d_tilde)
+@test all(mu_3d_tilde[1, :, :] .== mu_3d_tilde[:, 1, :] .== mu_3d_tilde[:, :, 1]) # should be symmetric
+@test all(
+    mu_3d_tilde[1, :, :]/mu_3d_tilde[1, 1, 1] .≈
+    mu_3d_tilde[2, :, :]/mu_3d_tilde[2, 1, 1],
+)

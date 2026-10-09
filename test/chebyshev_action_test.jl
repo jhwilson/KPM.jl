@@ -47,7 +47,8 @@ end
     C = randn(rng, ComplexF64, NC, K)
 
     ref = _action_reference(Hd, V, C)
-    @test KPM.chebyshev_action(Hd, V, C) ≈ ref atol = 1e-12
+    dense_action = KPM.chebyshev_action(Hd, V, C)
+    @test dense_action ≈ ref atol = 1e-12
     @test KPM.chebyshev_action(Hs, V, C) ≈ ref atol = 1e-12
 
     # ED: Σ_n C[n,k] T_{n-1}(λ) in the eigenbasis
@@ -55,7 +56,7 @@ end
     θ = acos.(clamp.(λ, -1, 1))
     for k = 1:K
         f = [sum(C[n+1, k] * cos(n * θi) for n = 0:(NC-1)) for θi in θ]
-        @test KPM.chebyshev_action(Hd, V, C)[:, :, k] ≈ U * (f .* (U' * V)) atol = 1e-8
+        @test dense_action[:, :, k] ≈ U * (f .* (U' * V)) atol = 1e-8
     end
 end
 

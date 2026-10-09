@@ -83,6 +83,25 @@ function bond_stiffness_dense_response(H, Jq, Jmq)
     return BOND_STIFFNESS_G_J * acc / BOND_STIFFNESS_VOLUME
 end
 
+const BOND_STIFFNESS_CACHE = Ref{Any}(nothing)
+
+# Build the baseline inside a consuming testset so setup errors stay local.
+function bond_stiffness_baseline()
+    BOND_STIFFNESS_CACHE[] !== nothing && return BOND_STIFFNESS_CACHE[]
+    D = KPM.pairing_matrix(BOND_STIFFNESS_N, [BOND_STIFFNESS_CHANNEL]; amplitude = 0.45)
+    result = bond_stiffness_response(copy(D))
+    response = (
+        Ds_over_pi = result.Ds_over_pi,
+        Ds_over_pi_complete = result.Ds_over_pi_complete,
+        Dia_SC = result.Dia_SC,
+        Dia_N = result.Dia_N,
+        Pi_SC = result.Pi_SC,
+    )
+    baseline = (; D, response)
+    BOND_STIFFNESS_CACHE[] = baseline
+    return baseline
+end
+
 @testset "zero-gap cancellation with structural bond zeros" begin
     D0 = KPM.pairing_matrix(BOND_STIFFNESS_N, [BOND_STIFFNESS_CHANNEL]; amplitude = 0.0)
     r0 = bond_stiffness_response(D0)
@@ -91,10 +110,11 @@ end
 end
 
 @testset "rigid d-wave stiffness vs free-energy curvature" begin
-    D = KPM.pairing_matrix(BOND_STIFFNESS_N, [BOND_STIFFNESS_CHANNEL]; amplitude = 0.45)
+    baseline = bond_stiffness_baseline()
+    D = copy(baseline.D)
     D_SC = Matrix(D)
     D_zero = zeros(ComplexF64, BOND_STIFFNESS_N, BOND_STIFFNESS_N)
-    r = bond_stiffness_response(D)
+    r = baseline.response
 
     free_energy(D_or_zero, A) = ed_bdg_free_energy(
         BOND_STIFFNESS_H,
@@ -145,8 +165,9 @@ end
 end
 
 @testset "paramagnetic response vs dense ED" begin
-    D = KPM.pairing_matrix(BOND_STIFFNESS_N, [BOND_STIFFNESS_CHANNEL]; amplitude = 0.45)
-    r = bond_stiffness_response(D)
+    baseline = bond_stiffness_baseline()
+    D = copy(baseline.D)
+    r = baseline.response
     xi =
         Matrix{ComplexF64}(BOND_STIFFNESS_H) - BOND_STIFFNESS_MU * I -
         Diagonal(BOND_STIFFNESS_INTERACTION .* BOND_STIFFNESS_DENSITY ./ 2)
@@ -178,8 +199,9 @@ end
 end
 
 @testset "U(1) rigidity sanity" begin
-    D = KPM.pairing_matrix(BOND_STIFFNESS_N, [BOND_STIFFNESS_CHANNEL]; amplitude = 0.45)
-    r = bond_stiffness_response(D)
+    baseline = bond_stiffness_baseline()
+    D = copy(baseline.D)
+    r = baseline.response
     r_phase = bond_stiffness_response(exp(0.4im) * D)
     @test r_phase.Ds_over_pi ≈ r.Ds_over_pi atol=1e-10
     @test r_phase.Ds_over_pi_complete ≈ r.Ds_over_pi_complete atol=1e-10
