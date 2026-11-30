@@ -136,13 +136,18 @@ end
     NH = 2048
     H = spdiagm(1 => fill(-0.45 + 0im, NH - 1), -1 => fill(-0.45 + 0im, NH - 1))
     # bond current for the chain: (Jx)_ij = H_ij (i - j)
-    Jx = spdiagm(1 => fill(-0.45 + 0im, NH - 1), -1 => fill(0.45 + 0im, NH - 1))
+    Jx = spdiagm(1 => fill(0.45 + 0im, NH - 1), -1 => fill(-0.45 + 0im, NH - 1))
     psi_in = exp.(2im * pi * rand(rng, NH, 4))
     KPM.normalize_by_col(psi_in, 4)
 
-    c_gpu = KPM.dc_long(H, Jx, 1.0, [64, 128], 4, NH; psi_in = copy(psi_in))
-    c_cpu = on_cpu(() -> KPM.dc_long(H, Jx, 1.0, [64, 128], 4, NH; psi_in = copy(psi_in)))
+    dcl() = KPM.dc_long(H, Jx, 1.0, [64, 128], 4, NH; psi_in = copy(psi_in), Ef = 0.2)
+    c_gpu = dcl()
+    c_cpu = on_cpu(dcl)
     @test c_gpu ≈ c_cpu atol = 1e-6
+    # same per-probe estimator as the 2D-moment Fermi-surface sum
+    mu_cpu = on_cpu(() -> KPM.kpm_2d(H, Jx, Jx, 128, 4, NH; psi_in = copy(psi_in)))
+    c_ref = on_cpu(() -> [KPM.dc_cond_single(mu_cpu, 1.0, 0.2; NC) for NC in (64, 128)])
+    @test c_cpu ≈ c_ref rtol = 1e-10
 end
 
 @testset "chebyshev_action + evolve: GPU == CPU" begin

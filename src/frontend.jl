@@ -1,6 +1,7 @@
 # Typed KPM front end: moment value types carry the rescaling (a, b) and trace
 # metadata so reconstruction never threads them by hand. cpge, dc_long, and
-# optical_cond1/2 have no typed wrapper yet.
+# optical_cond1/2 have no typed wrapper yet (cpge and optical_cond1/2 take
+# rescaled-unit energies; dc_long takes H_norm with physical Ef, a, b).
 
 """
     RescaledHamiltonian(H, a, b)

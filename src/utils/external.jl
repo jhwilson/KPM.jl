@@ -38,16 +38,18 @@ it is incompatible with `center=true`.
 """
 eps_float(H) = eps(real(float(eltype(H))))
 
+# exact check first; fall back to a roundoff-level tolerance so
+# floating-point construction noise does not reject a physical H
+function check_hermitian(H, caller)
+    ishermitian(H) && return nothing
+    dev = maximum(abs, H - H')
+    dev <= sqrt(eps_float(H)) * maximum(abs, H) ||
+        throw(ArgumentError("$caller: H must be Hermitian (max |H - H'| = $dev)."))
+    return nothing
+end
+
 function normalizeH(H; eps::Float64 = 0.1, fixed_a::Number = 0.0, center::Bool = false)
-    # exact check first; fall back to a roundoff-level tolerance so
-    # floating-point construction noise does not reject a physical H
-    if !ishermitian(H)
-        dev = maximum(abs, H - H')
-        scale = maximum(abs, H)
-        if !(dev <= sqrt(eps_float(H)) * scale)
-            throw(ArgumentError("normalizeH: H must be Hermitian (max |H - H'| = $dev)."))
-        end
-    end
+    check_hermitian(H, "normalizeH")
 
     if fixed_a != 0
         center && throw(
