@@ -77,6 +77,14 @@ end
         @test abs(half_crossing(cβ, x0) - half_crossing(c∞, x0)) < 1e-10
     end
 
+    # β·a is formed in Float64: an underflow to zero is the constant
+    # occupation 1/2, and integer inputs cannot wrap (2^32 · 2^32 as Int64
+    # would be 0) but give the β → ∞ step
+    c_half = KPM.fermi_coefficients(1e-200, 0.0, 0.0; beta = 1e-200, NC = 8)
+    @test c_half ≈ [0.5; zeros(7)] atol = 1e-14
+    c_int = KPM.fermi_coefficients(2^32, 0, 0; beta = 2^32, NC = 8)
+    @test c_int ≈ KPM.fermi_coefficients(2^32, 0, 0; NC = 8) atol = 1e-12
+
     # undamped series reproduces the step away from x̃_F (Gibbs at the edge)
     c_bare = KPM.fermi_coefficients(a, b, Ef; NC = NC, kernel = (n, N) -> 1.0)
     for x in (-0.9, -0.5, xF - 0.2, xF + 0.2, 0.6, 0.9)

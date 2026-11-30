@@ -39,13 +39,15 @@ fermiFunctions(; E_f, beta) = fermiFunctions(Float64(E_f), Float64(beta))
 
 # Composite Gauss–Legendre rule for ∫_{θlo}^{θhi} f(cos θ) g(θ) dθ, with
 # θ = acos(x), f(x) = 1/(exp(βa (x - xF)) + 1) the occupation in rescaled
-# units (βa = β·a), and g a trigonometric polynomial resolved by
-# `nodes_per_π` nodes per π of θ. The returned weights include f.
+# units (βa = β·a ≥ 0), and g resolved by `nodes_per_π` nodes per π of θ.
+# The returned weights include f.
 # A fixed node grid would place a Fermi edge sharper than its spacing with
 # O(spacing) error, so the panels are tied to xF instead: at βa = Inf the
-# step is the lower limit θF = acos(xF) (occupied ⟺ θ > θF), and at finite
-# βa breakpoints sit at x = xF + m/βa, where f varies, with x > xF + 40/βa
-# (f < 5e-18) dropped.
+# step is the lower limit θF = acos(xF) (occupied ⟺ θ > θF); at finite
+# βa > 0 breakpoints sit at x = xF + m/βa, where f varies, and x > xF + 40/βa
+# (f < 5e-18) is dropped; βa = 0 is the constant occupation 1/2.
+# `extra_breaks` adds caller breakpoints (e.g. for a non-polynomial g); those
+# outside the integrated interval are ignored.
 const FERMI_PANEL_OFFSETS = (-40, -10, -3, 0, 3, 10)
 const FERMI_PANEL_MIN_NODES = 16
 
@@ -54,18 +56,18 @@ function fermi_theta_quadrature(
     βa::Real,
     θlo::Real,
     θhi::Real,
-    nodes_per_π::Integer,
+    nodes_per_π::Integer;
+    extra_breaks = (),
 )
     θof(x) = acos(clamp(x, -1.0, 1.0))
     θ = Float64[]
     w = Float64[]
-    lo = max(θlo, θof(isinf(βa) ? xF : xF + 40 / βa))
+    lo = iszero(βa) ? θlo : max(θlo, θof(isinf(βa) ? xF : xF + 40 / βa))
     lo < θhi || return θ, w
     breaks = [lo, θhi]
-    if isfinite(βa)
-        θm = (clamp(θof(xF + m / βa), lo, θhi) for m in FERMI_PANEL_OFFSETS)
-        unique!(sort!(append!(breaks, θm)))
-    end
+    0 < βa < Inf && append!(breaks, (θof(xF + m / βa) for m in FERMI_PANEL_OFFSETS))
+    append!(breaks, extra_breaks)
+    unique!(sort!(filter!(t -> lo <= t <= θhi, breaks)))
     for k = 1:(length(breaks)-1)
         t1, t2 = breaks[k], breaks[k+1]
         n = max(FERMI_PANEL_MIN_NODES, ceil(Int, nodes_per_π * (t2 - t1) / π))
@@ -73,7 +75,11 @@ function fermi_theta_quadrature(
         append!(θ, (t1 + t2) / 2 .+ (t2 - t1) / 2 .* s)
         append!(w, (t2 - t1) / 2 .* v)
     end
-    isfinite(βa) && (w .*= @. 1 / (exp(βa * (cos(θ) - xF)) + 1))
+    if iszero(βa)
+        w ./= 2
+    elseif isfinite(βa)
+        w .*= @. 1 / (exp(βa * (cos(θ) - xF)) + 1)
+    end
     return θ, w
 end
 

@@ -24,9 +24,15 @@ finite `beta` they are
 ``c_n = (2 - \\delta_{n0})/\\pi \\int_0^\\pi f_\\beta(a\\cos\\theta + b - E_F)\\cos(n\\theta)\\,d\\theta``,
 evaluated by composite Gauss–Legendre quadrature in θ with panel breakpoints
 at ``\\tilde x_F`` and a few thermal widths ``m/(\\beta a)`` around it, and
-`Np` nodes per π of θ (at least 16 per panel). Because the panels follow the
-Fermi level rather than a fixed grid, the coefficients converge to the
-closed form as `beta → Inf` for any `Ef`. At the jump itself the sharp series
+`Np` nodes per π of θ (at least 16 per panel). The thermal tail
+``\\tilde x > \\tilde x_F + 40/(\\beta a)``, where the occupation is below
+``e^{-40} \\approx 4\\times10^{-18}``, is truncated, so each coefficient
+omits at most ``2e^{-40}``. Because the panels follow the Fermi level rather
+than a fixed grid, the coefficients converge to the closed form as
+`beta → Inf` for any `Ef`, to the accuracy of the θ rule: the default
+`Np = 2NC` resolves it, while a much smaller `Np` leaves a quadrature error
+that does not vanish as `beta` grows. A β·a that underflows to zero gives
+the constant occupation 1/2. At the jump itself the sharp series
 converges to the midpoint value `1/2` — the same convention as the package step
 [`fermiFunctions`](@ref) — so a state with an eigenvalue exactly at `Ef`
 receives half occupation. `Ef` must map strictly inside the rescaled
@@ -79,7 +85,7 @@ function fermi_coefficients(
         end
     else
         # c_n = hn(n)/π ∫_0^π f_β(a cos θ + b − Ef) cos(nθ) dθ
-        θ, wf = fermi_theta_quadrature(xF, beta * a, 0.0, π, Np)
+        θ, wf = fermi_theta_quadrature(xF, Float64(beta) * Float64(a), 0.0, π, Np)
         c .= hn.(0:(NC-1)) ./ π .* (cos.((0:(NC-1)) .* θ') * wf)
     end
     c .*= kernel.(0:(NC-1), NC)

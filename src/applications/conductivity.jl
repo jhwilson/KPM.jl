@@ -84,19 +84,27 @@ with μ̃ the kernel- and hn-improved moments. The integral is evaluated in
 Gauss–Legendre quadrature with panels tied to the Fermi level x_F = (Ef-b)/a,
 so a Fermi edge sharper than any fixed node spacing is still placed exactly:
 at `beta = Inf` the step is the integration limit θ_F = arccos x_F, and at
-finite `beta` panel breakpoints sit at x_F + m/(βa) for m ∈ {0, ±3, ±10, -40},
-with x > x_F + 40/(βa) dropped (f < 5e-18). Each panel gets `quad_N` nodes per
-π of θ, and at least 16; the integrand is a trigonometric polynomial of degree
-≤ 2NC in θ, which the default `quad_N = 8NC` resolves with a wide margin. The
-range |x| ≥ 1 - `edge_cutoff` near the band edges is excluded. The
-node × moment contraction runs as BLAS-3 products in node chunks, at cost
-O(nodes · NC²). GPU moment matrices are transferred to the host for this
-reconstruction.
+finite `beta > 0` panel breakpoints sit at x_F + m/(βa) for
+m ∈ {0, ±3, ±10, -40}. The thermal tail x > x_F + 40/(βa) is truncated: its
+occupation is below e⁻⁴⁰ ≈ 4e-18, so the omitted part is at most e⁻⁴⁰ times
+the integral of |Re[Σ_nm Γnm μ̃nm]|/(1-x²)² over that range. `beta = 0` (or
+β·a underflowing to zero) is the constant occupation 1/2; negative `beta`
+throws an `ArgumentError`. Further breakpoints at θ = θ_c·2^k from each
+retained band edge (θ_c = arccos(1 - `edge_cutoff`), k = 1, 2, … while
+θ_c·2^k < 1) resolve the 1/sin³θ growth near the cutoff. Each panel gets
+`quad_N` nodes per π of θ, and at least 16; the Γ contraction is a
+trigonometric polynomial of degree ≤ 2NC in θ, which the default
+`quad_N = 8NC` resolves with a wide margin (for small `NC` the 16-node floor
+sets the count). The range |x| ≥ 1 - `edge_cutoff` near the band edges is
+excluded; with `edge_cutoff = 0` the integrand is in general not integrable
+at x = ±1 and the result is not meaningful. The node × moment contraction
+runs as BLAS-3 products in node chunks, at cost O(nodes · NC²). GPU moment
+matrices are transferred to the host for this reconstruction.
 
 Arguments: `a`, `b` — rescaling of H; `Ef` — Fermi energy (physical units);
 `NH` — Hilbert-space dimension D; `area` — sample area A, in the same length
-units as the bond displacements in J; `beta` — inverse temperature (Inf for
-T=0).
+units as the bond displacements in J; `beta` — inverse temperature, ≥ 0
+(Inf for T=0).
 
 Dimension note: J²/a² carries length² and D/A carries length^(-d), so the
 returned number is the dimensionless σ/(e²/h) only in d = 2. In d = 3 pass
@@ -125,6 +133,7 @@ function kubo_bastin_cond(
     area > 0 || throw(ArgumentError("kubo_bastin_cond: area must be positive."))
     NH > 0 || throw(ArgumentError("kubo_bastin_cond: NH must be positive."))
     quad_N > 0 || throw(ArgumentError("kubo_bastin_cond: quad_N must be positive."))
+    beta >= 0 || throw(ArgumentError("kubo_bastin_cond: beta must be nonnegative."))
     0 <= edge_cutoff < 1 ||
         throw(ArgumentError("kubo_bastin_cond: edge_cutoff must be in [0, 1)."))
 
@@ -135,10 +144,25 @@ function kubo_bastin_cond(
     NC = min(NC, NC_max)
     μtilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
 
-    # in θ = acos x the measure dx/(1-x²)² is dθ/sin³θ; the weights carry f
+    # in θ = acos x the measure dx/(1-x²)² is dθ/sin³θ; the weights carry f.
+    # 1/sin³θ is not a trigonometric polynomial: geometric panels at
+    # distances θmin·2^k from each retained edge resolve it near the cutoff.
     θmin = acos(1 - edge_cutoff)
-    nodes, weights =
-        fermi_theta_quadrature((Ef - b) / a, beta * a, θmin, π - θmin, quad_N)
+    edge_breaks = Float64[]
+    t = 2θmin
+    while 0 < t < 1
+        push!(edge_breaks, t, π - t)
+        t *= 2
+    end
+    βa = Float64(beta) * Float64(a)
+    nodes, weights = fermi_theta_quadrature(
+        (Ef - b) / a,
+        βa,
+        θmin,
+        π - θmin,
+        quad_N;
+        extra_breaks = edge_breaks,
+    )
     isempty(nodes) && return 0.0
     φ = @. weights / sin(nodes)^3
 
