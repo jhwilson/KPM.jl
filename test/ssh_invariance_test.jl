@@ -107,27 +107,3 @@ end
     @test abs(r1.Ds_over_pi_complete - r2.Ds_over_pi_complete) > 1e-3
     @test abs(r1.Dia_SC - r2.Dia_SC) > 1e-3
 end
-
-@testset "spectra and local moments are embedding-blind" begin
-    op = KPM.BdGOperator(
-        SSH_H;
-        mu = 0.2,
-        U = 0.0,
-        n = zeros(12),
-        Delta = fill(0.3, 12),
-        hole_convention = :conjugate,
-    )
-    rh = KPM.rescale(op)
-    # This is the trivial half of invariance: positions never enter BdG
-    # spectra or local moments. The binding embedding tests are above.
-    local_moments(_pos) = KPM.bdg_site_moments(rh.H, 12, collect(1:12), 64)
-    mu_rho_a, mu_delta_a = local_moments(SSH_POS_A)
-    mu_rho_b, mu_delta_b = local_moments(SSH_POS_B)
-    xi = Matrix{ComplexF64}(SSH_H) - 0.2 * I
-    D = Diagonal(fill(0.3 + 0im, 12))
-    H_a = [xi Matrix(D); adjoint(Matrix(D)) -conj(xi)]
-    H_b = copy(H_a)
-    @test eigvals(Hermitian(H_a)) == eigvals(Hermitian(H_b))
-    @test mu_rho_a == mu_rho_b
-    @test mu_delta_a == mu_delta_b
-end
