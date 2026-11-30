@@ -296,9 +296,13 @@ Compute the lattice diamagnetic contribution
 where `Dhat` is `nambu_diamagnetic` and the BdG Fermi level is zero. It enters
 the transverse electromagnetic kernel as `K_xx(q) = Dia - Pi(q)`. The
 Chebyshev moments are probe-averaged estimates of
-`Tr[Dhat T_m(H_scaled)] / (2N)`; the final `2N` factor restores the trace,
-so supplied `psi_in` columns must have unit norm (checked to relative `1e-8`;
-an `ArgumentError` otherwise).
+`Tr[Dhat T_m(H_scaled)] / (2N)`; the final `2N` factor restores the trace.
+That estimator assumes a probe ensemble with `E[ψ ψ'] = I / (2N)`, which is
+the caller's responsibility for supplied `psi_in` (identity columns, or any
+weighted frame with `2N Ψ Ψ' / NR = I`, give the exact trace). The function
+only rejects gross misnormalization: it throws an `ArgumentError` when the
+mean squared column norm `sum(abs2, psi_in) / NR` lies outside `[1/2, 2]`,
+which catches the common mistake of probes with `E|ψ|² = 2N`.
 There is no `a`-Jacobian because the spectral `1/a` cancels `dE = a dx`, as
 in `bdg_update`.
 
@@ -344,7 +348,6 @@ function diamagnetic_term(
         throw(ArgumentError("diamagnetic_term: volume must be positive (got $volume)"))
     NC >= 2 || throw(ArgumentError("diamagnetic_term: NC must be at least 2 (got $NC)"))
     Np > 0 || throw(ArgumentError("diamagnetic_term: Np must be positive (got $Np)"))
-    NR > 0 || throw(ArgumentError("diamagnetic_term: NR must be positive (got $NR)"))
     0 < rescale_eps < 2 || throw(
         ArgumentError(
             "diamagnetic_term: rescale_eps must satisfy 0 < rescale_eps < 2 (got $rescale_eps)",
@@ -387,6 +390,8 @@ function diamagnetic_term(
 
     NR_int = Int(NR)
     if psi_in === nothing
+        NR_int > 0 ||
+            throw(ArgumentError("diamagnetic_term: NR must be positive (got $NR)"))
         psi_in = random_phase_vectors(rng, NH, NR_int)
     else
         NR_int = size(psi_in, 2)
@@ -396,7 +401,7 @@ function diamagnetic_term(
             "diamagnetic_term: psi_in has size $(size(psi_in)); expected ($NH, $NR_int)",
         ),
     )
-    _check_unit_probes(psi_in, "diamagnetic_term")
+    _check_probe_normalization(psi_in, "diamagnetic_term")
 
     # The diamagnetic vertex is Hermitian, so its trace is real.
     Gamma = real.(kpm_1d_current(Hs, Dhat, NC_int, NR_int, NH; psi_in = psi_in))
@@ -409,11 +414,15 @@ function diamagnetic_term(
     return Float64(g_J * NH / volume * Dia_raw)
 end
 
-# The `2N` trace prefactor assumes unit-norm probe columns.
-function _check_unit_probes(psi_in, caller)
-    all(x -> abs(x - 1) <= 2e-8, sum(abs2, psi_in; dims = 1)) || throw(
+# The `2N` trace prefactor assumes E[ψψ'] = I/(2N). That ensemble property is
+# the caller's to ensure; this only catches probes normalized to E|ψ|² = 2N.
+function _check_probe_normalization(psi_in, caller)
+    NR = size(psi_in, 2)
+    NR > 0 || throw(ArgumentError("$caller: psi_in must have at least one column"))
+    mean_norm2 = sum(abs2, psi_in) / NR
+    1 / 2 <= mean_norm2 <= 2 || throw(
         ArgumentError(
-            "$caller: psi_in columns must have unit norm (to relative 1e-8); the 2N trace prefactor assumes Tr X ≈ (2N/NR) Σ_r <ψ_r|X|ψ_r>",
+            "$caller: psi_in has mean squared column norm $mean_norm2; the 2N trace prefactor assumes E[ψψ'] = I/(2N), i.e. a mean squared norm of 1",
         ),
     )
     return nothing
@@ -449,14 +458,15 @@ function _kpm2d_workspace(NH::Integer, NR::Integer; arr_size::Integer, right_blo
     )
 end
 
-# Odd-(n+m) stiffness moments vanish identically, at every q, when a unitary
+# Exact-trace odd-(n+m) stiffness moments vanish, at every q, when a unitary
 # S = W τ_y W' (W = diag(e^{iθ}, e^{-iθ}), a global Nambu phase) anticommutes
 # with H_BdG and commutes with J(±q). That needs a hole kinetic block equal to
 # -h itself (:intervalley, or real h under :conjugate; then both vertex blocks
 # coincide too) and D' == c D for a unimodular scalar c. The antiunitary
-# particle-hole symmetry alone only makes the odd moments imaginary at q ≠ 0.
+# particle-hole symmetry alone does not make them vanish. The tolerance is
+# roundoff-level: a symmetry broken at 1e-9 leaves odd moments of that size.
 function _even_parity_exact(op::BdGOperator)
-    tol = sqrt(eps())
+    tol = 100 * eps()
     h = op.h
     if op.hole_convention === :conjugate && eltype(h) <: Complex
         vals = h isa SparseMatrixCSC ? nonzeros(h) : h
@@ -507,10 +517,13 @@ exactly this functional. Local gauge covariance of a nonlocal pair field and
 the charge-2e pairing response are out of scope.
 
 Both responses use `Jalpha = J(q)` and `Jbeta = J(-q)`, the same probes,
-`NC`, kernel, `Np`, `eta`, chemical potential, and Hartree field. Supplied
-`psi_in` columns must have unit norm (checked to relative `1e-8`; an
-`ArgumentError` otherwise), because the `2N` trace prefactor assumes it;
-identity columns give the exact trace. Candidate
+`NC`, kernel, `Np`, `eta`, chemical potential, and Hartree field. The `2N`
+trace prefactor assumes a probe ensemble with `E[ψ ψ'] = I / (2N)`; for
+supplied `psi_in` that is the caller's responsibility (identity columns, or
+any weighted frame with `2N Ψ Ψ' / NR = I`, give the exact trace). Only gross
+misnormalization is rejected: an `ArgumentError` is thrown when the mean
+squared column norm lies outside `[1/2, 2]`, as for probes with
+`E|ψ|² = 2N`. Candidate
 SC and normal scales are estimated separately, then both calculations use
 `a_common = max(a_SC, a_N)`. This gives the subtraction equal physical
 regularization because finite-`NC` Jackson broadening scales as `a/NC`.
@@ -538,20 +551,25 @@ once by [`kpm_2d_blocking`](@ref) with `NH = 2N` (the BdG dimension):
 `arr_size`, `right_block`, and `workspace_bytes` default to `:auto`, so the
 left recurrence block grows to the largest size the memory budget allows
 (capped at `NC`). Explicit integers are passed through unchanged.
-`workspace_bytes` budgets that shared workspace only; with
-`include_diamagnetic=true` the diamagnetic traces allocate three further
-`NH × NR` blocks after it is released.
+`workspace_bytes` budgets that shared kpm_2d workspace only: the moment
+matrices, operators, vertices, probes, and the diamagnetic traces' buffers are
+outside it (the reference to the workspace is dropped before those traces
+run). A budget too small for the minimum workspace throws an `ArgumentError`,
+as does `KPM_WORKSPACE_BYTES` set that small for the `:auto` budget.
 
-`moment_parity=:EVEN` zeroes the odd-`(n+m)` moments, which is exact only when
-they vanish identically. That needs a *unitary* operator anticommuting with
-`H_BdG` and commuting with `J(±q)`; the antiunitary particle-hole symmetry
-(`tau_y K` or `tau_x K`) alone makes the odd moments purely imaginary at
-`q ≠ 0`, not zero, and dropping them shifts `Pi`. The function accepts
-`:EVEN` only when it can certify such an operator (a global Nambu phase times
-`tau_y`): the hole kinetic block must be `-h` itself (`hole_convention=:intervalley`,
-or real `h` under `:conjugate`) and `D' == c*D` for a unimodular scalar `c`
-(onsite gap of uniform phase, real even- or odd-parity bond pairing, Hermitian
-`D`). Otherwise, and for `:ODD`, it throws an `ArgumentError`.
+`moment_parity=:EVEN` zeroes the odd-`(n+m)` moments of the stochastic
+estimator. It is accepted only when the *exact-trace* odd moments vanish, so
+the zeroed entries are pure probe noise and the estimator stays unbiased; for
+a fixed probe realization the individual estimate does change (with identity
+probes it does not, to roundoff). The function certifies a sufficient
+condition: a *unitary* operator, a global Nambu phase times `tau_y`,
+anticommuting with `H_BdG` and commuting with `J(±q)`. It exists when the hole
+kinetic block is `-h` itself (`hole_convention=:intervalley`, or real `h`
+under `:conjugate`) and `D' == c*D` for a unimodular scalar `c` (onsite gap of
+uniform phase, real even- or odd-parity bond pairing, Hermitian `D`), both
+checked to roundoff. The antiunitary particle-hole symmetry (`tau_y K` or
+`tau_x K`) does not by itself make the odd moments vanish. Otherwise, and for
+`:ODD`, the function throws an `ArgumentError`.
 
 With a CUDA GPU active, both moment computations (and the optional
 diamagnetic traces) run on the device: the assembled BdG matrices, vertices,
@@ -606,8 +624,7 @@ function superfluid_stiffness(
         throw(ArgumentError("superfluid_stiffness: beta must be positive (got $beta)"))
     eta >= 0 ||
         throw(ArgumentError("superfluid_stiffness: eta must be nonnegative (got $eta)"))
-    isfinite(omega) ||
-        throw(ArgumentError("superfluid_stiffness: omega must be finite (got $omega)"))
+    isnan(omega) && throw(ArgumentError("superfluid_stiffness: omega must not be NaN"))
     eta == 0 &&
         !(omega == 0 && isfinite(beta)) &&
         throw(ArgumentError("eta=0 requires omega=0 and finite beta"))
@@ -615,7 +632,6 @@ function superfluid_stiffness(
         throw(ArgumentError("superfluid_stiffness: volume must be positive (got $volume)"))
     NC >= 2 || throw(ArgumentError("superfluid_stiffness: NC must be at least 2 (got $NC)"))
     Np > 0 || throw(ArgumentError("superfluid_stiffness: Np must be positive (got $Np)"))
-    NR > 0 || throw(ArgumentError("superfluid_stiffness: NR must be positive (got $NR)"))
     moment_parity in (:NONE, :EVEN) || throw(
         ArgumentError(
             "superfluid_stiffness: moment_parity must be :NONE or :EVEN (got $moment_parity)",
@@ -625,7 +641,7 @@ function superfluid_stiffness(
         !_even_parity_exact(op) &&
         throw(
             ArgumentError(
-                "superfluid_stiffness: moment_parity=:EVEN is exact only if the odd moments vanish identically; this requires a real h (or hole_convention=:intervalley) and a pairing matrix with D' == c*D for a unimodular scalar c (e.g. an onsite gap of uniform phase, or real even- or odd-parity bond pairing). Use moment_parity=:NONE.",
+                "superfluid_stiffness: moment_parity=:EVEN needs exact-trace odd moments that vanish; it is accepted only for a real h (or hole_convention=:intervalley) and a pairing matrix with D' == c*D for a unimodular scalar c (e.g. an onsite gap of uniform phase, or real even- or odd-parity bond pairing), both to roundoff. Use moment_parity=:NONE.",
             ),
         )
 
@@ -673,6 +689,8 @@ function superfluid_stiffness(
     NH = 2 * op.N
     NR_int = Int(NR)
     if psi_in === nothing
+        NR_int > 0 ||
+            throw(ArgumentError("superfluid_stiffness: NR must be positive (got $NR)"))
         psi_in = random_phase_vectors(rng, NH, NR_int)
     else
         NR_int = size(psi_in, 2)
@@ -682,7 +700,7 @@ function superfluid_stiffness(
             "superfluid_stiffness: psi_in has size $(size(psi_in)); expected ($NH, $NR_int)",
         ),
     )
-    _check_unit_probes(psi_in, "superfluid_stiffness")
+    _check_probe_normalization(psi_in, "superfluid_stiffness")
 
     NC_int = Int(NC)
     stability_sc = chebyshev_stability_probe(Hs_sc, NH, NC_int)
@@ -738,7 +756,7 @@ function superfluid_stiffness(
         moment_parity = moment_parity,
         verbose = verbose,
     )
-    # Unroot the workspace so the diamagnetic traces' buffers do not stack on it.
+    # Drop the reference; when it is reclaimed is up to the GC.
     ws = nothing
 
     Np_int = Int(Np)
