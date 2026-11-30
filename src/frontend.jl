@@ -259,13 +259,18 @@ function dos_moments(
 end
 
 """
-    cond_moments(h, Jα, Jβ; NC=256, NR=8, rng=nothing, psi_in=nothing, kwargs...)
+    cond_moments(h, Jα, Jβ; NC=256, NR=8, rng=nothing, psi_in=nothing,
+                 psi_in_l=nothing, psi_in_r=nothing, kwargs...)
 
 Compute conductivity moments for `h` and current operators `Jα`, `Jβ`.
 Random probes use `random_phase_vectors`, so equal fresh RNG states reproduce
-equal moments. Current operators follow the bond convention
-`(J_α)_ij = H_ij (r_i - r_j)_α` built from the original unrescaled `H`;
-building them from `H_norm` divides results by `a²`.
+equal moments. With `psi_in` (identical bra and ket probes) or the pair
+`psi_in_l`, `psi_in_r` (independent bra/ket blocks, column `i` of one paired
+with column `i` of the other), the probes are used as supplied and determine
+`NR`; at most one of `rng`, `psi_in`, and the pair may be given. Current
+operators follow the bond convention `(J_α)_ij = H_ij (r_i - r_j)_α` built
+from the original unrescaled `H`; building them from `H_norm` divides results
+by `a²`.
 """
 function cond_moments(
     h::RescaledHamiltonian,
@@ -275,14 +280,19 @@ function cond_moments(
     NR::Integer = 8,
     rng = nothing,
     psi_in = nothing,
+    psi_in_l = nothing,
+    psi_in_r = nothing,
     arr_size = :auto,
     right_block = :auto,
     workspace_bytes = :auto,
     kwargs...,
 )
-    rng !== nothing &&
-        psi_in !== nothing &&
-        throw(ArgumentError("pass either rng or psi_in, not both"))
+    (psi_in_l === nothing) == (psi_in_r === nothing) ||
+        throw(ArgumentError("pass both psi_in_l and psi_in_r, or neither"))
+    pair = psi_in_l !== nothing
+    count(!isnothing, (rng, psi_in)) + pair <= 1 || throw(
+        ArgumentError("pass at most one of rng, psi_in, or the pair psi_in_l/psi_in_r"),
+    )
 
     NH = size(h.H, 1)
     NC_int = Int(NC)
@@ -291,11 +301,37 @@ function cond_moments(
         size(psi_in, 1) == NH ||
             throw(ArgumentError("psi_in has $(size(psi_in, 1)) rows; expected $NH"))
         NR_int = size(psi_in, 2)
+    elseif pair
+        for (name, psi) in (("psi_in_l", psi_in_l), ("psi_in_r", psi_in_r))
+            size(psi, 1) == NH ||
+                throw(ArgumentError("$name has $(size(psi, 1)) rows; expected $NH"))
+        end
+        size(psi_in_l, 2) == size(psi_in_r, 2) || throw(
+            ArgumentError(
+                "psi_in_l and psi_in_r must have the same number of columns (got $(size(psi_in_l, 2)) and $(size(psi_in_r, 2)))",
+            ),
+        )
+        NR_int = size(psi_in_l, 2)
     elseif rng !== nothing
         psi_in = random_phase_vectors(rng, NH, NR_int)
     end
 
-    mu = if psi_in === nothing
+    mu = if pair
+        kpm_2d(
+            h.H,
+            Jα,
+            Jβ,
+            NC_int,
+            NR_int,
+            NH;
+            psi_in_l = psi_in_l,
+            psi_in_r = psi_in_r,
+            arr_size = arr_size,
+            right_block = right_block,
+            workspace_bytes = workspace_bytes,
+            kwargs...,
+        )
+    elseif psi_in === nothing
         kpm_2d(
             h.H,
             Jα,

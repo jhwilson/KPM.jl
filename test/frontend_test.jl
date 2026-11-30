@@ -443,3 +443,51 @@ end
     )
     @test_throws ArgumentError KPM.current_moments(h, Jx, 1, NR; rng = Xoshiro(1))
 end
+
+@testset "cond_moments bra/ket probe pair" begin
+    psi_l = KPM.random_phase_vectors(Xoshiro(61), NH, 3)
+    psi_r = KPM.random_phase_vectors(Xoshiro(62), NH, 3)
+    m = KPM.cond_moments(h, Jx, Jy; NC = 16, psi_in_l = copy(psi_l), psi_in_r = copy(psi_r))
+    @test m.NR == 3
+    @test delegates_exactly(
+        m.mu,
+        KPM.kpm_2d(h.H, Jx, Jy, 16, 3, NH; psi_in_l = copy(psi_l), psi_in_r = copy(psi_r)),
+    )
+
+    @test_throws ArgumentError KPM.cond_moments(h, Jx, Jy; NC = 16, psi_in_l = psi_l)
+    @test_throws ArgumentError KPM.cond_moments(h, Jx, Jy; NC = 16, psi_in_r = psi_r)
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        psi_in = psi_l,
+        psi_in_l = psi_l,
+        psi_in_r = psi_r,
+    )
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        rng = Xoshiro(1),
+        psi_in_l = psi_l,
+        psi_in_r = psi_r,
+    )
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        psi_in_l = psi_l,
+        psi_in_r = zeros(ComplexF64, NH - 1, 3),
+    )
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        psi_in_l = psi_l,
+        psi_in_r = psi_r[:, 1:2],
+    )
+end
