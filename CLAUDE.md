@@ -68,11 +68,12 @@ downward:
    `dos_moments`/`cond_moments` → `DosMoments`/`ConductivityMoments` carrying
    `(mu, a, b, NH, NR)` so reconstruction (`dos(m)`, `kubo_bastin_cond(m2, Ef)`)
    never threads bookkeeping by hand. Reproducibility contract:
-   `rng=Xoshiro(seed)` → `random_phase_vectors`. Typed wrappers for
-   `optical_cond*`/`cpge`/`dc_long`/`ldos_mu` are known follow-up work
+   `rng=Xoshiro(seed)` → `random_phase_vectors`. The typed
+   `optical_cond(m2, omega; area, m1)` takes physical frequencies and
+   `ldos_moments` → `GreenMoments` supersedes `ldos_mu`; typed wrappers for
+   `optical_cond1/2`/`cpge`/`dc_long` are known follow-up work
    (`optical_cond1/2` and `cpge` take energies/frequencies in *rescaled*
-   units; `dc_long` takes physical `Ef` and converts internally; `ldos_mu`
-   takes no energy). Design decision: value types + dispatch, **not** lazy
+   units; `dc_long` takes physical `Ef` and converts internally). Design decision: value types + dispatch, **not** lazy
    stateful result objects.
 
 **GPU extension pattern** (`ext/KPMCUDAExt.jl`): the extension adds methods on

@@ -1,5 +1,6 @@
-# Typed KPM front end. Typed wrappers for cpge, dc_long, and ldos_mu remain
-# follow-up work because those APIs take rescaled-unit energies.
+# Typed KPM front end: moment value types carry the rescaling (a, b) and trace
+# metadata so reconstruction never threads them by hand. cpge, dc_long, and
+# optical_cond1/2 have no typed wrapper yet.
 
 """
     RescaledHamiltonian(H, a, b)
