@@ -89,6 +89,50 @@ end
     @test d2 ≈ stencil rtol = 1e-7
 end
 
+@testset "d_dc_cond NC truncation == pre-sliced moments" begin
+    # NC = n must use μ[1:n, 1:n] with the kernel taken at order n.
+    rng = Xoshiro(37)
+    NC_full = 24
+    n = 10
+    a = 1.7
+    b = 0.35
+    mu = randn(rng, ComplexF64, NC_full, NC_full)
+    E = b .+ a .* [-0.55, 0.1, 0.7]
+    for dE_order in (0, 1)
+        dσ_n = KPM.d_dc_cond(mu, a, E; b = b, NC = n, dE_order = dE_order)
+        dσ_ref = KPM.d_dc_cond(mu[1:n, 1:n], a, E; b = b, dE_order = dE_order)
+        @test dσ_n ≈ dσ_ref rtol = 1e-12
+        dσ_full = KPM.d_dc_cond(mu, a, E; b = b, dE_order = dE_order)
+        @test !isapprox(dσ_n, dσ_full; rtol = 1e-3)
+    end
+
+    m = KPM.ConductivityMoments(mu, a, b, 1, 1)
+    m_ref = KPM.ConductivityMoments(mu[1:n, 1:n], a, b, 1, 1)
+    @test KPM.d_dc_cond(m, E; NC = n) ≈ KPM.d_dc_cond(m_ref, E) rtol = 1e-12
+    @test KPM.d_dc_cond(m, E[2]; NC = n, dE_order = 1) ≈
+          KPM.d_dc_cond(m_ref, E[2]; dE_order = 1) rtol = 1e-12
+
+    # integer b, a and energies are accepted and give the Float64 result
+    @test KPM.d_dc_cond(mu, 2, [0, 1]; b = 0) ≈
+          KPM.d_dc_cond(mu, 2.0, [0.0, 1.0]; b = 0.0) rtol = 1e-12
+end
+
+@testset "kubo_bastin_cond warns when NC exceeds the moments" begin
+    rng = Xoshiro(41)
+    NC = 12
+    mu = randn(rng, ComplexF64, NC, NC)
+    kw = (; NH = 4, area = 1.0)
+    σ = @test_logs (:warn, r"NC=20 exceeds the number of moments") KPM.kubo_bastin_cond(
+        mu,
+        1.5,
+        0.2;
+        NC = 20,
+        quad_N = 8NC,
+        kw...,
+    )
+    @test σ ≈ KPM.kubo_bastin_cond(mu, 1.5, 0.2; kw...) rtol = 1e-12
+end
+
 @testset "kpm_2d moment_parity selects the documented index parity" begin
     # `moment_parity=:ODD` keeps μnm with mod(n+m, 2) == 1 (0-based n, m) and
     # zeroes the rest; `:EVEN` keeps the complement. The kept entries must be

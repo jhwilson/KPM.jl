@@ -22,9 +22,10 @@ with D the Hilbert-space dimension and A the sample area — this is what
 [`kubo_bastin_cond`](@ref) evaluates (with a Gauss–Chebyshev quadrature
 rather than a uniform E grid); prefer it for absolute values.
 
-  - `H_rescale_factor` is the normalization of H. Needed when μ is passed.
+  - `H_rescale_factor` is the normalization of H.
 
-  - `NR` random vectors. Needed when H is passed
+  - `NC` : truncate to the first NC×NC moments (default: all); the kernel is
+    evaluated at order NC, so this equals passing `μ[1:NC, 1:NC]`.
 """
 function d_dc_cond end
 
@@ -118,7 +119,11 @@ function kubo_bastin_cond(
     0 <= edge_cutoff < 1 ||
         throw(ArgumentError("kubo_bastin_cond: edge_cutoff must be in [0, 1)."))
 
-    NC = min(NC, size(mu2D, 1), size(mu2D, 2))
+    NC_max = min(size(mu2D, 1), size(mu2D, 2))
+    if NC > NC_max
+        @warn "NC=$(NC) exceeds the number of moments; decreased to $(NC_max)."
+    end
+    NC = min(NC, NC_max)
     μtilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
     ff = fermiFunctions(dt_real(Ef), dt_real(beta))
 
@@ -196,13 +201,13 @@ function d_dc_cond_old(
     return E_grid, dσE_full
 end
 
-d_dc_cond(μ, a::Float64, E::Float64; kwargs...) = d_dc_cond(μ, a, [E]; kwargs...)
+d_dc_cond(μ, a::Real, E::Real; kwargs...) = d_dc_cond(μ, a, [E]; kwargs...)
 
 function d_dc_cond(
     μ,
-    a::Float64,
-    E::Array{Float64,1};
-    b::Float64 = 0.0,
+    a::Real,
+    E::AbstractVector{<:Real};
+    b::Real = 0.0,
     NC::Integer = 0,
     kernel = JacksonKernel,
     dE_order = 0,
@@ -221,7 +226,7 @@ function d_dc_cond(
 
     # Host-side reconstruction: the Γ contraction runs on dual numbers for
     # dE_order ≥ 1, which the device kernels do not support.
-    μtilde = maybe_to_host(mu2D_apply_kernel_and_h(μ, NC, kernel))
+    μtilde = maybe_to_host(mu2D_apply_kernel_and_h(μ[1:NC, 1:NC], NC, kernel))
 
     g(x) = _d_dc_cond_single(μtilde, a, b, x, NC)
     for _ = 1:dE_order
@@ -235,7 +240,7 @@ function d_dc_cond(
     return dσE
 end
 
-function _d_dc_cond_single(μtilde, H_rescale_factor::Float64, b, E, NC::Int64)
+function _d_dc_cond_single(μtilde, H_rescale_factor::Real, b, E, NC::Integer)
     a = H_rescale_factor
 
     ϵ = (E - b) / a

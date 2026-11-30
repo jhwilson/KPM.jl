@@ -26,6 +26,9 @@ with gₙ the damping kernel (Jackson by default) and h₀=1, hₙ=2 for n ≥ 1
   - `dE_order` : return the dE_order-th energy derivative instead via nested
     ForwardDiff derivatives.
 
+  - `NC` : truncate to the first NC moments (default: all); the kernel is
+    evaluated at order NC, so this equals passing `μ[1:NC]`.
+
   - `NR` : number of random vectors (only used when `H` is passed).
 """
 function dos end
@@ -96,6 +99,7 @@ function dos(
             @warn "NC=$(NC) exceeds the number of moments; decreased to $(length(μ))."
         end
         NC = min(NC, length(μ))
+        μ = μ[1:NC]
     end
 
     if isnothing(E_grid)
