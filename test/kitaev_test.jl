@@ -190,7 +190,7 @@ end
         end
         C
     end
-    function fock_free_energy(A, Δ)
+    function fock_hamiltonian(A, Δ)
         H = zeros(ComplexF64, 2^N, 2^N)
         for i = 1:N
             j = mod1(i + 1, N)
@@ -201,8 +201,22 @@ end
             P = Δ .* (cdag[i] * cdag[j])
             H .+= P .+ P'
         end
-        E = eigvals(Hermitian(H))
+        return H
+    end
+    function fock_free_energy(A, Δ)
+        E = eigvals(Hermitian(fock_hamiltonian(A, Δ)))
         return minimum(E) - log(sum(exp.(-beta .* (E .- minimum(E))))) / beta
+    end
+    # Diamagnetic reference: thermal <∂²H/∂A²>/N at A = 0, with
+    # ∂²H/∂A² = -Σ d_ab² h_ab c†_a c_b exactly (pairing is rigid).
+    d2H = zeros(ComplexF64, 2^N, 2^N)
+    for i = 1:N, (a, b) in ((i, mod1(i + 1, N)), (mod1(i + 1, N), i))
+        d2H .-= disp(a, b)[1]^2 * h[a, b] .* (cdag[a] * cdag[b]')
+    end
+    function fock_diamagnetic(Δ)
+        E, V = eigen(Hermitian(fock_hamiltonian(0.0, Δ)))
+        w = exp.(-beta .* (E .- minimum(E)))
+        return real(sum(w .* diag(V' * d2H * V))) / sum(w) / N
     end
     δ = 1e-3
     curvature(Δ) =
@@ -229,4 +243,7 @@ end
     # The residual is the NC = 512 Jackson broadening (it falls ~4x per NC
     # doubling); the finite-difference error is ~1e-6.
     @test r.Ds_over_pi_complete ≈ reference rtol=1e-3
+    # Each diamagnetic term separately, so a wrong g_J there alone fails too.
+    @test r.Dia_SC ≈ fock_diamagnetic(Delta_p) rtol=1e-6
+    @test r.Dia_N ≈ fock_diamagnetic(0.0) rtol=1e-6
 end
