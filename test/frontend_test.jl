@@ -416,3 +416,30 @@ end
     diagonal_neg = maximum(raw[i, i].neg_weight for i = 1:2)
     @test skew_result.neg_weight ≈ diagonal_neg rtol=1e-12
 end
+
+@testset "current_moments probe contract" begin
+    psi = KPM.random_phase_vectors(Xoshiro(51), NH, NR)
+    m = KPM.current_moments(h, Jx, 16, NR; psi_in = copy(psi))
+    @test m.NR == NR
+    @test delegates_exactly(m.mu, KPM.kpm_1d_current(h.H, Jx, 16, NR, NH; psi_in = copy(psi)))
+    m_rng = KPM.current_moments(h, Jx, 16, NR; rng = Xoshiro(51))
+    @test delegates_exactly(m_rng.mu, m.mu)
+
+    @test_throws ArgumentError KPM.current_moments(
+        h,
+        Jx,
+        16,
+        NR;
+        rng = Xoshiro(1),
+        psi_in = copy(psi),
+    )
+    @test_throws ArgumentError KPM.current_moments(h, Jx, 16, NR + 1; psi_in = copy(psi))
+    @test_throws ArgumentError KPM.current_moments(
+        h,
+        Jx,
+        16,
+        NR;
+        psi_in = zeros(ComplexF64, NH - 1, NR),
+    )
+    @test_throws ArgumentError KPM.current_moments(h, Jx, 1, NR; rng = Xoshiro(1))
+end

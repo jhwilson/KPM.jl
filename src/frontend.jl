@@ -327,13 +327,15 @@ function cond_moments(
 end
 
 """
-    current_moments(h, J, NC, NR; rng=nothing, kwargs...)
+    current_moments(h, J, NC, NR; rng=nothing, psi_in=nothing, kwargs...)
 
 Compute one-dimensional current moments for the rescaled Hamiltonian in `h`.
 With `rng`, probes follow [`random_phase_vectors`](@ref), so equal fresh RNG
-states reproduce equal moments. `J` is user data and must be built from the
-original, unrescaled Hamiltonian; building it from `h.H` changes its physical
-normalization. Extra keywords are forwarded to [`kpm_1d_current`](@ref).
+states reproduce equal moments. With `psi_in`, its columns are used as
+supplied and `NR` must equal their number. `NC` must be at least 2. `J` is
+user data and must be built from the original, unrescaled Hamiltonian;
+building it from `h.H` changes its physical normalization. Extra keywords are
+forwarded to [`kpm_1d_current`](@ref).
 """
 function current_moments(
     h::RescaledHamiltonian,
@@ -341,16 +343,31 @@ function current_moments(
     NC::Integer,
     NR::Integer;
     rng = nothing,
+    psi_in = nothing,
     kwargs...,
 )
+    rng !== nothing &&
+        psi_in !== nothing &&
+        throw(ArgumentError("pass either rng or psi_in, not both"))
+    NC >= 2 || throw(ArgumentError("NC must be at least 2 (got $NC)"))
+
     NH = size(h.H, 1)
     NC_int = Int(NC)
     NR_int = Int(NR)
-    mu = if rng === nothing
+    if psi_in !== nothing
+        size(psi_in, 1) == NH ||
+            throw(ArgumentError("psi_in has $(size(psi_in, 1)) rows; expected $NH"))
+        size(psi_in, 2) == NR_int || throw(
+            ArgumentError("NR=$NR disagrees with the $(size(psi_in, 2)) columns of psi_in"),
+        )
+    elseif rng !== nothing
+        psi_in = random_phase_vectors(rng, NH, NR_int)
+    end
+
+    mu = if psi_in === nothing
         kpm_1d_current(h.H, J, NC_int, NR_int, NH; kwargs...)
     else
-        psi = random_phase_vectors(rng, NH, NR_int)
-        kpm_1d_current(h.H, J, NC_int, NR_int, NH; psi_in = psi, kwargs...)
+        kpm_1d_current(h.H, J, NC_int, NR_int, NH; psi_in = psi_in, kwargs...)
     end
     return CurrentMoments(mu, h.a, h.b, NH, NR_int)
 end
