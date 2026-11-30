@@ -30,8 +30,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `cpge` and `d_cpge` now reject unregularized coincident Green edges at individual, sum, or opposite-edge frequency shifts.
 - `optical_cond2` and typed `optical_cond` now require `lambda > 0` at `|omega_tilde| = 2`, where the unregularized integral is logarithmically singular.
 
+- `dc_long` takes its operators as given: `H_norm` must be Hermitian and `Jα`
+  is used exactly as passed. It previously reinterpreted both as
+  upper-triangular Hermitian input, which gave the response of a different
+  operator for the anti-Hermitian bond current. It gains a `b` keyword for
+  centred rescalings, zeroes its accumulator workspace, accepts a single
+  `kernel` function only, and no longer takes `debug_mode`. For the same
+  probes it equals `dc_cond_single` on the `kpm_2d` moments.
+- `kubo_bastin_cond` and finite-`beta` `fermi_coefficients` integrate in θ
+  with panel breakpoints at the Fermi level and, for Kubo–Bastin, at the
+  retained band edges. Zero-temperature metallic σ_xx no longer steps with the
+  quadrature grid, and the large-`beta` coefficients approach the `beta = Inf`
+  closed form. `kubo_bastin_cond` rejects negative `beta`.
+- `superfluid_stiffness` chooses its `kpm_2d` blocking automatically
+  (`arr_size`, `right_block`, new `workspace_bytes`, all `:auto`), replacing a
+  fixed `arr_size = 3`. `moment_parity = :EVEN` is refused unless the
+  exact-trace odd moments vanish by a unitary symmetry, and `:ODD` is refused.
+  Supplied probes with grossly wrong normalization are rejected, and
+  reconstruction arguments are validated before any moments are computed.
+- `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
+  `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
+  bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when
+  `NC` exceeds the available moments.
+- `current_moments` rejects `rng` together with `psi_in` and validates probe
+  sizes; `cond_moments` takes `psi_in_l`/`psi_in_r` as explicit keywords;
+  typed `optical_cond` rejects current moments shorter than the conductivity
+  moments.
+- `RescaledHamiltonian` and the moment types require a finite positive `a` and
+  a finite `b`; `rescale` rejects a negative `fixed_a`; `LorentzKernels`
+  accepts any positive finite `Real`.
+- `bdg_restore!` is all-or-nothing: a checkpoint that fails validation or
+  conversion leaves the operator unchanged, and a non-finite saved μ throws.
+  The restart warning reports a differing μ.
+
+### Removed
+
+- `d_dc_cond_old`, `Lambda_nm`, and the unused `broadcast_dot_1d_1d!` and
+  `broadcast_dot_reduce_avg_2d_1d!` helpers.
+
 ### Added
 
 - `CurrentMoments`, `current_moments`, and the typed `optical_cond` API, which
   accepts physical energies and returns two-dimensional conductivity in
   `e^2/h`.
+- `rescale(H; fixed_a, fixed_b)` for a caller-chosen scale and centre.
+- Documentation of the `g_J` rule for `superfluid_stiffness` and
+  `diamagnetic_term`: 1 for the reduced `(c↑, c†↓)` layout, 1/2 for a full
+  `(c, c†)` Nambu layout.

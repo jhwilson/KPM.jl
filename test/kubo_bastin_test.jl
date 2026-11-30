@@ -1,6 +1,8 @@
 using Test
 using LinearAlgebra
 using SparseArrays
+using Random
+using QuadGK
 using KPM
 
 include("ed_reference.jl")
@@ -141,4 +143,142 @@ end
         σxx_ed = ed_kubo_bastin_broadened(H, Jx, Jx, area; Ef = Ef, eta = η)
         @test σxx_kpm ≈ σxx_ed rtol = 0.15
     end
+end
+
+# Fermi-edge quadrature. References are scalar x-space integrals by adaptive
+# QuadGK with the retained range |x| ≤ u = 1 - edge_cutoff written out,
+# evaluating Γnm per point (no θ map, no panel rule, no factorized GEMMs):
+#   σ = -2D/(A a²) ∫_{-u}^{u} dx f(x) Re[Σ_nm Γnm(x) μ̃nm] / (1-x²)² .
+# `hole = true` integrates ∫ g - ∫ g (1 - f) for nearly full occupation.
+function _kb_xref(mu, a, b, Ef, D; beta = Inf, edge_cutoff = 1e-3,
+    kernel = KPM.JacksonKernel, hole = false, rtol = 1e-12)
+    NC = size(mu, 1)
+    μt = KPM.mu2D_apply_kernel_and_h(mu, NC, kernel)
+    ns = 0:(NC-1)
+    u = 1 - edge_cutoff
+    xF = (Ef - b) / a
+    function g(x)
+        θ, s = acos(x), sqrt(1 - x^2)
+        c, e = cos.(ns .* θ), cis.(ns .* θ)
+        Γμ = sum(
+            μt[n+1, m+1] * ((x - im * m * s) * e[m+1] * c[n+1] +
+                            (x + im * n * s) * conj(e[n+1]) * c[m+1]) for n in ns,
+            m in ns
+        )
+        return real(Γμ) / (1 - x^2)^2
+    end
+    f(x) = 1 / (1 + exp(beta * a * (x - xF)))
+    pts(lo, hi) = sort(unique([lo; hi; filter(t -> lo < t < hi,
+        [cos.(range(0, π; length = 65)); [xF + m / (beta * a) for m in -40:10:40]])]))
+    ∫(h, lo, hi) = lo < hi ? first(quadgk(h, pts(lo, hi)...; rtol = rtol)) : 0.0
+    I = if isinf(beta)
+        ∫(g, -u, min(xF, u))
+    elseif hole
+        ∫(g, -u, u) - ∫(x -> g(x) / (1 + exp(-beta * a * (x - xF))), -u, u)
+    else
+        ∫(x -> f(x) * g(x), -u, u)
+    end
+    return -2 * D / a^2 * I
+end
+
+# Metallic Fermi edge: a T = 0 step sharper than any fixed node spacing.
+# Exact moments of a disordered ring (dense eigenbasis, no stochastic trace)
+# isolate the quadrature.
+function _kb_ring(N; W, rng)
+    H = zeros(ComplexF64, N, N)
+    J = zeros(ComplexF64, N, N)
+    for i = 1:N
+        j = mod1(i + 1, N)
+        H[i, j] = H[j, i] = -1.0
+        J[j, i] = -1.0      # J_ji = H_ji (r_j - r_i), r_j - r_i = +1
+        J[i, j] = 1.0
+        H[i, i] = W * (rand(rng) - 0.5)
+    end
+    return H, J
+end
+
+# mu2D[n, m] = Tr[J T_m(Ht) J T_n(Ht)] / N in the eigenbasis of Ht
+function _kb_exact_mu2D(H, J, a, b, NC)
+    F = eigen(Hermitian((H - b * I) / a))
+    Jt = F.vectors' * J * F.vectors
+    C = [cos((n - 1) * acos(clamp(λ, -1.0, 1.0))) for λ in F.values, n = 1:NC]
+    return (transpose(C) * (Jt .* transpose(Jt)) * C) ./ size(H, 1)
+end
+
+@testset "σ_xx at a metallic Fermi edge: quadrature places the step exactly" begin
+    N, NC = 120, 128
+    H, J = _kb_ring(N; W = 0.5, rng = Xoshiro(17))
+    ev = eigvals(Hermitian(H))
+    a = 1.05 * (ev[end] - ev[1]) / 2
+    b = (ev[end] + ev[1]) / 2
+    mu = _kb_exact_mu2D(H, J, a, b, NC)
+    kb(Ef; kw...) = KPM.kubo_bastin_cond(mu, a, Ef; b = b, NH = N, area = 1.0, kw...)
+
+    # Ef off any fixed grid; the pre-fix Gauss–Chebyshev step placement was
+    # off by O(node spacing) here (6e-4 to 5e-3 relative)
+    for Ef in b .+ a .* (-0.4129, 0.2371, 0.6633)
+        σ = kb(Ef)
+        @test σ > 0
+        @test σ ≈ _kb_xref(mu, a, b, Ef, N; rtol = 1e-10) rtol = 1e-9
+        # T = 0 longitudinal Kubo–Bastin equals Kubo–Greenwood at Ef up to
+        # the edge_cutoff exclusion (measured ~2e-8 on this fixture)
+        kg = KPM.transport_distribution(mu, a, Ef; b = b, NH = N, volume = 1.0)
+        @test σ ≈ kg rtol = 1e-6
+        # β → ∞ is continuous: the thermal correction is O((βa)⁻²)
+        @test kb(Ef; beta = 1e8 / a) ≈ σ rtol = 1e-10
+    end
+
+    # resolved temperatures, against the independent integral
+    for βa in (40.0, 160.0), Ef in b .+ a .* (-0.4129, 0.2371)
+        ref = _kb_xref(mu, a, b, Ef, N; beta = βa / a, rtol = 1e-10)
+        @test kb(Ef; beta = βa / a) ≈ ref rtol = 1e-9
+    end
+    @test kb(b - 1.2a) == 0.0    # T = 0, Fermi level below the retained range
+end
+
+# Scalar fixtures with closed forms (a = 1, b = 0, D = 2, A = 1, bare kernel),
+# J = [0 1; -1 0] in the eigenbasis of H:
+#  - NC = 1, μ00 = -1: σ = ∫ 8x f /(1-x²)²; T = 0 gives
+#    4[(1-x_hi²)⁻¹ - (1-u²)⁻¹] with x_hi = clamp(x_F, -u, u).
+#  - NC = 2, H = diag(-0.2, 0.4): σ = ∫ f [5.44x + 1.6(1+x²)]/(1-x²)², so a
+#    full band gives 3.2u/(1-u²) ≠ 0.
+@testset "Kubo–Bastin quadrature against scalar closed forms" begin
+    bare(n, N) = 1.0
+    M1 = fill(-1.0 + 0.0im, 1, 1)
+    M2 = _kb_exact_mu2D(ComplexF64[-0.2 0; 0 0.4], ComplexF64[0 1; -1 0], 1.0, 0.0, 2)
+    kb(M, xF; kw...) =
+        KPM.kubo_bastin_cond(M, 1.0, xF; NH = 2, area = 1.0, kernel = bare, kw...)
+    xref(M, xF; kw...) = _kb_xref(M, 1.0, 0.0, xF, 2; kernel = bare, kw...)
+    u = 1 - 1e-3
+
+    # T = 0, including Fermi levels just inside each retained edge
+    for xF in (-0.5, 0.3, 0.9985, -0.9985)
+        @test kb(M1, xF) ≈ 4 * (1 / (1 - xF^2) - 1 / (1 - u^2)) rtol = 1e-10
+    end
+    # thermal window overlapping each retained edge, and two broad windows;
+    # the 1/sin³θ growth needs the edge panels (without them the xF = 0.999
+    # case comes out with the wrong sign)
+    for (xF, βa) in ((0.999, 1e5), (0.9995, 1e4), (0.998, 500.0), (-0.999, 1e5),
+        (-0.998, 500.0), (0.23, 0.5), (0.0, 2.5))
+        ref = xref(M1, xF; beta = βa, hole = xF > 0.9)
+        @test kb(M1, xF; beta = βa) ≈ ref rtol = 1e-9
+    end
+
+    # full occupation: nonzero closed form, at T = 0 and with a thermal tail
+    for ec in (1e-3, 1e-2), beta in (Inf, 500.0)
+        v = 1 - ec
+        σ_full = kb(M2, 1.2; beta = beta, edge_cutoff = ec)
+        @test σ_full ≈ 3.2v / (1 - v^2) rtol = 1e-10
+    end
+    # β·a = 0 and a tiny positive β·a: constant occupation 1/2
+    @test kb(M2, 0.0; beta = 0.0) ≈ 1.6u / (1 - u^2) rtol = 1e-10
+    @test kb(M2, 0.0; beta = 1e-300) ≈ 1.6u / (1 - u^2) rtol = 1e-10
+    @test_throws ArgumentError kb(M2, 0.0; beta = -1.0)
+
+    # the thermal tail beyond x_F + 40/(βa) is truncated: f < e⁻⁴⁰ there, so
+    # the omitted part is bounded by e⁻⁴⁰ ∫ |integrand| over the retained range
+    tail_bound = exp(-40) * (5.44 * (1 / (1 - u^2) - 1) + 3.2u / (1 - u^2))
+    @test abs(kb(M2, -1.2; beta = 500.0)) <= tail_bound
+    @test abs(kb(M1, -0.9995; beta = 1e5) - xref(M1, -0.9995; beta = 1e5)) <=
+          exp(-40) * 8 * (1 / (1 - u^2) - 1)
 end
