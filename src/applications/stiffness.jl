@@ -381,7 +381,7 @@ function diamagnetic_term(
     stability = chebyshev_stability_probe(Hs, NH, NC_int)
     if !(stability <= 1.5)
         error(
-            "Chebyshev recurrence is unstable (maximum probe norm $stability > 1.5); use rescale(...; bound=:gershgorin) or a larger eps.",
+            "Chebyshev recurrence is unstable (maximum probe norm $stability > 1.5); pass a larger rescale_eps (0 < rescale_eps < 2) or a larger scale a.",
         )
     end
 
@@ -688,7 +688,7 @@ function superfluid_stiffness(
     max_stability = max(stability_sc, stability_n)
     if !(max_stability <= 1.5)
         error(
-            "Chebyshev recurrence is unstable (maximum probe norm $max_stability > 1.5); use rescale(...; bound=:gershgorin) or a larger eps.",
+            "Chebyshev recurrence is unstable (maximum probe norm $max_stability > 1.5); pass a larger rescale_eps (0 < rescale_eps < 2).",
         )
     end
     # One workspace serves both runs, so the budget is resolved once, after
