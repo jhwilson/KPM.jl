@@ -442,8 +442,8 @@ function main()
             psi_minus = reshape(gamma, :, 1) .* psi_plus
             @assert maximum(abs, vec(sum(abs2, psi_plus; dims = 1)) .- 1) < 1e-13
             @assert maximum(abs, vec(sum(abs2, psi_minus; dims = 1)) .- 1) < 1e-13
-            h_plus = KPM.RescaledHamiltonian(H_plus ./ a, a, b)
-            h_minus = KPM.RescaledHamiltonian(H_minus ./ a, a, b)
+            h_plus = KPM.rescale(H_plus; fixed_a = a, fixed_b = b)
+            h_minus = KPM.rescale(H_minus; fixed_a = a, fixed_b = b)
 
             moment_start = time()
             m_plus = KPM.cond_moments(

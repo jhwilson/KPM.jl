@@ -513,3 +513,36 @@ end
     @test_throws ArgumentError KPM.CurrentMoments(muc, 1.0, 0.0, NH, 0)
     @test_throws ArgumentError KPM.rescale(H; fixed_a = -3)
 end
+
+@testset "rescale with fixed scale and centre" begin
+    # asymmetric spectrum in roughly [-0.5, 3.1]: an onsite ramp plus hopping
+    N_asym = 40
+    lambda = collect(range(0.6, 2.5; length = N_asym)) .^ 2 ./ 2.5
+    H_asym = spdiagm(-1 => fill(0.3, N_asym - 1), 0 => lambda, 1 => fill(0.3, N_asym - 1))
+    a_fix, b_fix = 2.0, 1.3
+    hf = KPM.rescale(H_asym; fixed_a = a_fix, fixed_b = b_fix)
+    @test hf.a === a_fix
+    @test hf.b === b_fix
+    @test Matrix(hf.H) ≈ (Matrix(H_asym) - b_fix * I) ./ a_fix rtol = 1e-15
+    @test maximum(abs, eigvals(Hermitian(Matrix(hf.H)))) < 1
+
+    # Exact-trace moments (identity probes). On the Gauss–Chebyshev nodes the
+    # reconstructed first moment is exactly b + g₁ a μ₁, with μ₁ the mean of
+    # (λ - b)/a, so ∫E ρ dE = b + g₁ (Tr H / N - b): the stored centre must be
+    # the one subtracted from H.
+    NC_asym = 64
+    m_asym = KPM.dos_moments(hf; NC = NC_asym, psi_in = Matrix{ComplexF64}(I, N_asym, N_asym))
+    Nq = 512
+    xq = [cos((k - 0.5) * pi / Nq) for k = 1:Nq]
+    Eq = hf.a .* xq .+ hf.b
+    _, rho_q = KPM.dos(m_asym; E_grid = Eq)
+    weights = hf.a * pi .* sqrt.(1 .- xq .^ 2) ./ Nq
+    g1 = KPM.JacksonKernel(1, NC_asym)
+    mean_E = sum(lambda) / N_asym
+    @test sum(weights .* rho_q) ≈ 1.0 rtol = 1e-12
+    @test sum(weights .* Eq .* rho_q) ≈ b_fix + g1 * (mean_E - b_fix) rtol = 1e-12
+
+    @test KPM.rescale(H_asym; fixed_a = 3).b === 0.0
+    @test_throws ArgumentError KPM.rescale(H_asym; fixed_b = 0.5)
+    @test_throws ArgumentError KPM.rescale(H_asym; center = true, fixed_a = 3, fixed_b = 0.5)
+end

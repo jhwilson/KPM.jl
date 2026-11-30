@@ -364,7 +364,7 @@ function main()
     @printf("H Hermitian relative residual       = %.3e\n", h_residual)
     @printf("Jx anti-Hermitian relative residual = %.3e\n", j_residual)
     println("Operator assertions passed (relative tolerance 1e-13).")
-    h = KPM.RescaledHamiltonian(H ./ a, a, b)
+    h = KPM.rescale(H; fixed_a = a, fixed_b = b)
     build_seconds = time() - build_start
 
     println("\n-- Conductivity moments --")
@@ -395,7 +395,7 @@ function main()
                 build_seconds += time() - twist_build_start
                 @assert norm(H_twist - H_twist') / norm(H_twist) <= 1e-13
                 @assert norm(Jx_twist + Jx_twist') / norm(Jx_twist) <= 1e-13
-                h_twist = KPM.RescaledHamiltonian(H_twist ./ a, a, b)
+                h_twist = KPM.rescale(H_twist; fixed_a = a, fixed_b = b)
             end
             @printf(
                 "twist %2d/%d: (theta_x/pi, theta_y/pi)=(% .2f,% .2f)\n",

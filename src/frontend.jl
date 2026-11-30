@@ -159,19 +159,38 @@ Base.show(io::IO, m::GreenMoments) = print(
 )
 
 """
-    rescale(H; center=false, eps=0.1, fixed_a=0.0)
+    rescale(H; center=false, eps=0.1, fixed_a=0.0, fixed_b=0.0)
 
 Rescale Hermitian `H` for Chebyshev expansion and retain its physical-energy
-provenance. With `center=true`, use `(H - b I) / a`; otherwise `b = 0`.
+provenance as `RescaledHamiltonian((H - b I) / a, a, b)`. By default `a` is
+estimated from the largest eigenvalue magnitude, with safety margin `eps`, and
+`b = 0`; with `center=true` both spectral edges are estimated and `b` is
+their midpoint (see `normalizeH`).
+
+A positive `fixed_a` skips the spectral estimate and uses `a = fixed_a`,
+`b = fixed_b`, for example to keep one `(a, b)` across disorder realizations
+or boundary twists. `fixed_b` requires `fixed_a`, and neither combines with
+`center=true`. With a fixed scale the caller is responsible for the spectrum
+of `(H - fixed_b I) / fixed_a` lying inside `(-1, 1)`.
 """
-function rescale(H; center::Bool = false, eps::Float64 = 0.1, fixed_a::Real = 0.0)
+function rescale(
+    H;
+    center::Bool = false,
+    eps::Float64 = 0.1,
+    fixed_a::Real = 0.0,
+    fixed_b::Real = 0.0,
+)
     fixed_a >= 0 ||
         throw(ArgumentError("rescale: fixed_a must be nonnegative (got $fixed_a)"))
+    iszero(fixed_b) ||
+        !iszero(fixed_a) ||
+        throw(ArgumentError("rescale: fixed_b requires a nonzero fixed_a"))
     if center
         a, b, H_norm = normalizeH(H; eps = eps, fixed_a = fixed_a, center = true)
     else
-        a, H_norm = normalizeH(H; eps = eps, fixed_a = fixed_a)
-        b = 0.0
+        H_shifted = iszero(fixed_b) ? H : H - fixed_b * I
+        a, H_norm = normalizeH(H_shifted; eps = eps, fixed_a = fixed_a)
+        b = fixed_b
     end
     return RescaledHamiltonian(H_norm, a, b)
 end
