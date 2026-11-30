@@ -38,3 +38,17 @@ mu_3d_tilde = real(mu_3d_tilde)
     mu_3d_tilde[1, :, :]/mu_3d_tilde[1, 1, 1] .≈
     mu_3d_tilde[2, :, :]/mu_3d_tilde[2, 1, 1],
 )
+
+# integer λ is accepted and equals the Float64 kernel; non-positive or
+# non-finite λ is rejected
+@test KPM.LorentzKernels(4).(0:(NC-1), NC) == KPM.LorentzKernels(4.0).(0:(NC-1), NC)
+@test_throws ArgumentError KPM.LorentzKernels(0)
+@test_throws ArgumentError KPM.LorentzKernels(Inf)
+
+# the documented Jackson formula, including g_0 = 1 and zero beyond the cutoff
+jackson_formula(n, N) =
+    ((N + 1 - n) * cos(pi * n / (N + 1)) + sin(pi * n / (N + 1)) * cot(pi / (N + 1))) /
+    (N + 1)
+@test JacksonKernel(0, NC) ≈ 1 rtol = 1e-14
+@test JacksonKernel.(0:(NC-1), NC) ≈ jackson_formula.(0:(NC-1), NC) rtol = 1e-14
+@test JacksonKernel(NC, NC) == 0
