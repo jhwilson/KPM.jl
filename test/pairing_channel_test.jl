@@ -430,6 +430,23 @@ end
         # device, so it must be bitwise identical even under GPU.
         @test op_restart.n == op_full.n
 
+        # restart restores the checkpoint μ and reports the mismatch
+        op_mu = make_op()
+        op_mu.μ = 0.3
+        @test_logs (:warn, r"μ: saved=0\.2, current=0\.3") match_mode = :any KPM.bdg_solve!(
+            op_mu,
+            [channel];
+            beta = 8.0,
+            NC = 256,
+            g_rho = 1,
+            mix = 0.3,
+            update_density = false,
+            tol_delta = 1e-14,
+            maxiter = 1,
+            restart = checkpoint,
+        )
+        @test op_mu.μ == 0.2
+
         mismatch = KPM.PairingChannel(bonds, 1.0, 2.5, :odd)
         @test_throws ArgumentError KPM.bdg_restore!(make_op(), [mismatch], checkpoint)
         weight_mismatch = KPM.PairingChannel(bonds, 2.0, 3.0, :odd)
@@ -478,6 +495,25 @@ end
             [fixed_channel],
             fixed_checkpoint,
         )
+        # a restore that would rewrite the channel amplitude must still leave
+        # op untouched when the fixed-entry validation throws
+        rewrite_checkpoint = joinpath(dir, "fixed-D-rewrite-checkpoint.bin")
+        KPM.bdg_checkpoint(
+            rewrite_checkpoint,
+            fixed_op,
+            [fixed_channel],
+            [ComplexF64[0.5]],
+            NamedTuple[],
+            nothing,
+            (beta = 8.0,),
+        )
+        D_before = copy(wrong_op.D)
+        @test_throws ArgumentError KPM.bdg_restore!(
+            wrong_op,
+            [fixed_channel],
+            rewrite_checkpoint,
+        )
+        @test wrong_op.D == D_before
 
         legacy =
             KPM.BdGOperator(h; mu = 0.2, U = 0.0, n = zeros(N), Delta = fill(0.3 + 0im, N))

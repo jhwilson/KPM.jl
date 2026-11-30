@@ -326,6 +326,25 @@ end
             KPM.BdGOperator(h; mu = mu, U = U .+ 1, n = n_initial, Delta = Delta_initial)
         @test_throws ArgumentError KPM.bdg_restore!(op_bad_u, checkpoint)
 
+        op_mu = KPM.BdGOperator(
+            h;
+            mu = mu + 0.1,
+            U = U,
+            n = n_initial,
+            Delta = Delta_initial,
+        )
+        @test_logs (:warn, r"μ: saved=") match_mode = :any KPM.bdg_solve!(
+            op_mu;
+            beta = beta,
+            NC = 512,
+            mix = 0.3,
+            tol_delta = 1e-14,
+            tol_n = 1e-14,
+            maxiter = 1,
+            restart = checkpoint,
+        )
+        @test op_mu.μ == mu
+
         op_bad_target =
             KPM.BdGOperator(h; mu = mu, U = U, n = n_initial, Delta = Delta_initial)
         @test_throws ArgumentError KPM.bdg_solve!(
