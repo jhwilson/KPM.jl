@@ -1,6 +1,8 @@
 using Test
 using LinearAlgebra
 using SparseArrays
+using Random
+using QuadGK
 using KPM
 
 include("ed_reference.jl")
@@ -141,4 +143,92 @@ end
         σxx_ed = ed_kubo_bastin_broadened(H, Jx, Jx, area; Ef = Ef, eta = η)
         @test σxx_kpm ≈ σxx_ed rtol = 0.15
     end
+end
+
+# Metallic Fermi edge: a T = 0 step sharper than any fixed node spacing.
+# Exact moments of a disordered ring (dense eigenbasis, no stochastic trace)
+# isolate the quadrature; the references are an adaptive QuadGK integral of
+# the per-energy Γ contraction and the Kubo–Greenwood transport distribution.
+function _kb_ring(N; W, rng)
+    H = zeros(ComplexF64, N, N)
+    J = zeros(ComplexF64, N, N)
+    for i = 1:N
+        j = mod1(i + 1, N)
+        H[i, j] = H[j, i] = -1.0
+        J[j, i] = -1.0      # J_ji = H_ji (r_j - r_i), r_j - r_i = +1
+        J[i, j] = 1.0
+        H[i, i] = W * (rand(rng) - 0.5)
+    end
+    return H, J
+end
+
+# mu2D[n, m] = Tr[J T_m(Ht) J T_n(Ht)] / N in the eigenbasis of Ht
+function _kb_exact_mu2D(H, J, a, b, NC)
+    F = eigen(Hermitian((H - b * I) / a))
+    Jt = F.vectors' * J * F.vectors
+    C = [cos((n - 1) * acos(clamp(λ, -1.0, 1.0))) for λ in F.values, n = 1:NC]
+    return (transpose(C) * (Jt .* transpose(Jt)) * C) ./ size(H, 1)
+end
+
+# σ = -2D/(A a²) ∫ dθ f(a cos θ + b) Re[Σ Γnm μ̃nm](cos θ) / sin³θ by adaptive
+# QuadGK, batched over nodes, with Γnm(cos θ) = (cos θ - i m sin θ) e^{imθ} T_n
+# + (cos θ + i n sin θ) e^{-inθ} T_m contracted directly
+function _kb_quadgk(mu, a, b, Ef, N; beta = Inf, edge_cutoff = 1e-3)
+    NC = size(mu, 1)
+    μt = KPM.mu2D_apply_kernel_and_h(mu, NC, KPM.JacksonKernel)
+    ns = 0:(NC-1)
+    function g!(y, θs)
+        t = transpose(θs)
+        T = cos.(ns .* t)
+        Wm = @. (cos(t) - im * ns * sin(t)) * cis(ns * t)
+        Wn = @. (cos(t) + im * ns * sin(t)) * cis(-ns * t)
+        Γμ = sum(T .* (μt * Wm) .+ Wn .* (μt * T); dims = 1)
+        f = isinf(beta) ? 1.0 : @. 1 / (exp(beta * (a * cos(t) + b - Ef)) + 1)
+        y .= vec(@. f * real(Γμ) / sin(t)^3)
+    end
+    θlo, θhi = acos(1 - edge_cutoff), acos(-(1 - edge_cutoff))
+    lo = isinf(beta) ? acos((Ef - b) / a) : θlo
+    breaks = range(lo, θhi; length = 65)
+    I = first(quadgk(BatchIntegrand{Float64}(g!), breaks...; rtol = 1e-10))
+    return -2 * N / a^2 * I
+end
+
+@testset "σ_xx at a metallic Fermi edge: quadrature places the step exactly" begin
+    N, NC = 120, 128
+    H, J = _kb_ring(N; W = 0.5, rng = Xoshiro(17))
+    ev = eigvals(Hermitian(H))
+    a = 1.05 * (ev[end] - ev[1]) / 2
+    b = (ev[end] + ev[1]) / 2
+    mu = _kb_exact_mu2D(H, J, a, b, NC)
+    kb(Ef; kw...) = KPM.kubo_bastin_cond(mu, a, Ef; b = b, NH = N, area = 1.0, kw...)
+
+    # Ef off any fixed grid; the pre-fix Gauss–Chebyshev step placement was
+    # off by O(node spacing) here (6e-4 to 5e-3 relative)
+    for Ef in b .+ a .* (-0.4129, 0.2371, 0.6633)
+        σ = kb(Ef)
+        @test σ > 0
+        # measured ≲ 1e-14 against both: the panel rule converges spectrally
+        # once the degree-2NC integrand is resolved
+        @test σ ≈ kb(Ef; quad_N = 32 * 8NC) rtol = 1e-10
+        @test σ ≈ _kb_quadgk(mu, a, b, Ef, N) rtol = 1e-9
+        # T = 0 longitudinal Kubo–Bastin equals Kubo–Greenwood at Ef up to
+        # the edge_cutoff exclusion (measured ~2e-8 on this fixture)
+        kg = KPM.transport_distribution(mu, a, Ef; b = b, NH = N, volume = 1.0)
+        @test σ ≈ kg rtol = 1e-6
+        # β → ∞ is continuous: the thermal correction is O((βa)⁻²);
+        # measured 4e-13
+        @test kb(Ef; beta = 1e8 / a) ≈ σ rtol = 1e-10
+    end
+
+    # resolved temperatures, against the independent adaptive integral;
+    # measured ≲ 1.4e-14 (pre-fix default ~1e-9, limited by its edge_cutoff step)
+    for βa in (40.0, 160.0), Ef in b .+ a .* (-0.4129, 0.2371)
+        ref = _kb_quadgk(mu, a, b, Ef, N; beta = βa / a)
+        @test kb(Ef; beta = βa / a) ≈ ref rtol = 1e-9
+    end
+
+    # Fermi level outside the retained range: empty or fully occupied
+    @test kb(b + 1.2a) ≈ kb(b + 0.9999a) rtol = 1e-12
+    @test kb(b - 1.2a) == 0.0
+    @test kb(b - 1.2a; beta = 500 / a) == 0.0    # x_F + 40/(βa) below the range
 end

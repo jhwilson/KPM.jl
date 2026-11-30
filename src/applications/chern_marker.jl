@@ -20,9 +20,14 @@ and the damping `kernel` are already folded in. The Fermi-projector action
 At `beta = Inf` the coefficients are the closed-form step series
 (``c_0 = 1 - \\theta_F/\\pi``, ``c_n = -(2/\\pi)\\sin(n\\theta_F)/n`` with
 ``\\theta_F = \\arccos \\tilde x_F``, ``\\tilde x_F = (E_F - b)/a``); at
-finite `beta` they are evaluated by `Np`-point Gauss–Chebyshev quadrature of
-the smooth Fermi factor. At the jump itself the sharp series converges to
-the midpoint value `1/2` — the same convention as the package step
+finite `beta` they are
+``c_n = (2 - \\delta_{n0})/\\pi \\int_0^\\pi f_\\beta(a\\cos\\theta + b - E_F)\\cos(n\\theta)\\,d\\theta``,
+evaluated by composite Gauss–Legendre quadrature in θ with panel breakpoints
+at ``\\tilde x_F`` and a few thermal widths ``m/(\\beta a)`` around it, and
+`Np` nodes per π of θ (at least 16 per panel). Because the panels follow the
+Fermi level rather than a fixed grid, the coefficients converge to the
+closed form as `beta → Inf` for any `Ef`. At the jump itself the sharp series
+converges to the midpoint value `1/2` — the same convention as the package step
 [`fermiFunctions`](@ref) — so a state with an eigenvalue exactly at `Ef`
 receives half occupation. `Ef` must map strictly inside the rescaled
 window, `-1 < x̃_F < 1`: an `Ef` outside the spectrum would make every
@@ -37,9 +42,11 @@ which must sit well inside the spectral gap at `Ef` — choose
 ``NC \\gtrsim 4\\pi a/\\Delta_{\\mathrm{gap}}`` and verify by doubling `NC`.
 `JacksonKernel` is the default damping (undamped truncation Gibbs-rings the
 projector); pass any `kernel(n, N)`, e.g. `(n, N) -> 1.0` for the bare
-series. At finite `beta` the effective smearing is
-``\\max(\\Delta E, \\sim 4/\\beta)``; explicit thermal smoothing is the
-recommended regularizer when `Ef` approaches a band edge or a transition.
+series. At finite `beta` the series reproduces the Fermi function convolved
+with the kernel's resolution ``\\Delta E``, so the edge width is set by the
+larger of ``\\Delta E`` and the thermal width (10–90% over ``\\approx 4.4/\\beta``);
+explicit thermal smoothing is the recommended regularizer when `Ef`
+approaches a band edge or a transition.
 """
 function fermi_coefficients(
     a::Real,
@@ -71,11 +78,9 @@ function fermi_coefficients(
             c[n+1] = -(2 / π) * sin(n * θF) / n
         end
     else
-        # c_n = hn(n)/Np · Σ_k T_n(x_k) f_β(a x_k + b − Ef), Gauss–Chebyshev
-        # nodes x_k (the bdg_update pattern, in physical units).
-        nodes, _ = gausschebyshevt(Np)
-        wf = fermiFunctions(Float64(Ef), Float64(beta)).(a .* nodes .+ b) ./ Np
-        c .= hn.(0:(NC-1)) .* (cos.((0:(NC-1)) .* acos.(nodes')) * wf)
+        # c_n = hn(n)/π ∫_0^π f_β(a cos θ + b − Ef) cos(nθ) dθ
+        θ, wf = fermi_theta_quadrature(xF, beta * a, 0.0, π, Np)
+        c .= hn.(0:(NC-1)) ./ π .* (cos.((0:(NC-1)) .* θ') * wf)
     end
     c .*= kernel.(0:(NC-1), NC)
     return c

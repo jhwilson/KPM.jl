@@ -19,7 +19,7 @@ quantity,
     σ_αβ(Ef) = -(2 e²/h) · (D/(A a)) · ∫ dE f(E) dσ(E),
 
 with D the Hilbert-space dimension and A the sample area — this is what
-[`kubo_bastin_cond`](@ref) evaluates (with a Gauss–Chebyshev quadrature
+[`kubo_bastin_cond`](@ref) evaluates (with a Fermi-level-adapted quadrature
 rather than a uniform E grid); prefer it for absolute values.
 
   - `H_rescale_factor` is the normalization of H. Needed when μ is passed.
@@ -78,10 +78,19 @@ Hamiltonian (x = (ε-b)/a), the trace collapses to the Γnm contraction of
     σ_αβ(Ef) = -(2 e²/h) · (D / (A a²)) · ∫_{-1}^{1} dx f(a x + b)
                Re[Σ_nm Γnm(x) μ̃nm] / (1-x²)² ,
 
-with μ̃ the kernel- and hn-improved moments. The integral is evaluated with a
-`quad_N`-node Gauss–Chebyshev quadrature (organized as BLAS-3 products in
-node chunks), dropping nodes within `edge_cutoff` of the band edges ±1.
-GPU moment matrices are transferred to the host for this reconstruction.
+with μ̃ the kernel- and hn-improved moments. The integral is evaluated in
+θ = arccos x, where the measure is dx/(1-x²)² = dθ/sin³θ, by composite
+Gauss–Legendre quadrature with panels tied to the Fermi level x_F = (Ef-b)/a,
+so a Fermi edge sharper than any fixed node spacing is still placed exactly:
+at `beta = Inf` the step is the integration limit θ_F = arccos x_F, and at
+finite `beta` panel breakpoints sit at x_F + m/(βa) for m ∈ {0, ±3, ±10, -40},
+with x > x_F + 40/(βa) dropped (f < 5e-18). Each panel gets `quad_N` nodes per
+π of θ, and at least 16; the integrand is a trigonometric polynomial of degree
+≤ 2NC in θ, which the default `quad_N = 8NC` resolves with a wide margin. The
+range |x| ≥ 1 - `edge_cutoff` near the band edges is excluded. The
+node × moment contraction runs as BLAS-3 products in node chunks, at cost
+O(nodes · NC²). GPU moment matrices are transferred to the host for this
+reconstruction.
 
 Arguments: `a`, `b` — rescaling of H; `Ef` — Fermi energy (physical units);
 `NH` — Hilbert-space dimension D; `area` — sample area A, in the same length
@@ -120,31 +129,26 @@ function kubo_bastin_cond(
 
     NC = min(NC, size(mu2D, 1), size(mu2D, 2))
     μtilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
-    ff = fermiFunctions(dt_real(Ef), dt_real(beta))
 
-    # nodes inside the edge cutoff with nonzero Fermi weight; Gauss–Chebyshev
-    # absorbs 1/√(1-x²), leaving (1-x²)^{-3/2} in the effective weight φ
-    nodes, weights = gausschebyshevt(quad_N)
-    keep = [
-        k for k in eachindex(nodes) if
-        abs(nodes[k]) < 1 - edge_cutoff && ff(a * nodes[k] + b) != 0
-    ]
-    isempty(keep) && return 0.0
-    x = nodes[keep]
-    φ = [weights[k] * ff(a * nodes[k] + b) / (1 - nodes[k]^2)^(3/2) for k in keep]
+    # in θ = acos x the measure dx/(1-x²)² is dθ/sin³θ; the weights carry f
+    θmin = acos(1 - edge_cutoff)
+    nodes, weights =
+        fermi_theta_quadrature((Ef - b) / a, beta * a, θmin, π - θmin, quad_N)
+    isempty(nodes) && return 0.0
+    φ = @. weights / sin(nodes)^3
 
     # Γnm(x) = (x - i m s)e^{imθ} T_n(x) + (x + i n s)e^{-inθ} T_m(x) factorizes
     # in n and m, so the (node × moment) contraction is two GEMMs per chunk:
     #   Σ_k φ_k Σ_nm μ̃[n,m] Γnm(x_k) = Σ_k φ_k [(μ̃ᵀC)ᵀ⋅WM + (μ̃C)ᵀ⋅WN]_k
     ns = 0:(NC-1)
     acc = zero(dt_cplx)
-    chunk = max(1, min(length(x), cld(1_000_000, NC)))  # bound workspace to ~16 MB/matrix
-    for lo = 1:chunk:length(x)
-        hi = min(lo + chunk - 1, length(x))
-        xs = transpose(view(x, lo:hi))
+    chunk = max(1, min(length(nodes), cld(1_000_000, NC)))  # bound workspace to ~16 MB/matrix
+    for lo = 1:chunk:length(nodes)
+        hi = min(lo + chunk - 1, length(nodes))
+        θ = transpose(view(nodes, lo:hi))
         φs = transpose(view(φ, lo:hi))
-        θ = acos.(xs)
-        s = sqrt.(1 .- xs .^ 2)
+        xs = cos.(θ)
+        s = sin.(θ)
         C = cos.(ns .* θ)                      # NC × K: T_n(x_k)
         E = cis.(ns .* θ)                      # NC × K: e^{inθ_k}
         WM = @. (xs - im * ns * s) * E

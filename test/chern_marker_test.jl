@@ -3,6 +3,7 @@ using LinearAlgebra
 using SparseArrays
 using Random
 using Statistics
+using QuadGK
 using KPM
 
 # Fermi projector and Bianco–Resta local Chern marker. Anchors: exact dense
@@ -30,14 +31,51 @@ end
     a, b, Ef, NC = 2.3, 0.4, 0.7, 256
     xF = (Ef - b) / a
 
-    # closed form (beta = Inf) is the large-beta quadrature limit; the
-    # integrand is then a step, so node discretization limits agreement to
-    # O(1/Np) — assert the level and its shrinkage with Np
+    # closed form (beta = Inf) is the large-beta limit of the quadrature: the
+    # panels follow the Fermi level, so the only gap is the Sommerfeld
+    # correction O((βa)⁻²) — measured ~1e-15 at βa = 1e9, and a factor 1e6
+    # between βa = 1e3 and 1e6 (pre-fix: ~1e-3, frozen by the node grid)
     c_step = KPM.fermi_coefficients(a, b, Ef; NC = NC)
-    c_quad = KPM.fermi_coefficients(a, b, Ef; beta = 1e8, NC = NC)
-    @test maximum(abs, c_step .- c_quad) < 2e-3
-    c_quad_fine = KPM.fermi_coefficients(a, b, Ef; beta = 1e8, NC = NC, Np = 8192)
-    @test maximum(abs, c_step .- c_quad_fine) < 1e-4
+    δc(βa; kw...) = maximum(
+        abs,
+        c_step .- KPM.fermi_coefficients(a, b, Ef; beta = βa / a, NC = NC, kw...),
+    )
+    @test δc(1e9) < 1e-12
+    @test δc(1e9; Np = 8192) < 1e-12
+    @test 0.5e6 < δc(1e3) / δc(1e6) < 2e6
+
+    # moderate beta against an independent adaptive integral of
+    # c_n = (2 - δ_n0)/π ∫_0^π f cos(nθ) dθ (Jackson-damped); measured ~1e-15
+    for βa in (5.0, 50.0, 2NC)
+        f(θ) = 1 / (exp(βa / a * (a * cos(θ) + b - Ef)) + 1)
+        c_ref = first(
+            quadgk(θ -> f(θ) .* cos.((0:(NC-1)) .* θ), range(0, π; length = 65)...;
+                rtol = 1e-12, norm = v -> maximum(abs, v)),
+        )
+        c_ref .*= KPM.hn.(0:(NC-1)) ./ π .* KPM.JacksonKernel.(0:(NC-1), NC)
+        c = KPM.fermi_coefficients(a, b, Ef; beta = βa / a, NC = NC)
+        @test maximum(abs, c .- c_ref) < 1e-10
+    end
+
+    # the series' half-crossing tracks Ef continuously at large beta: sweep
+    # x̃_F over half the pre-fix node spacing (≈ π/(2NC) near mid-band) and
+    # compare with the closed form's crossing; measured ≲ 5e-16 (pre-fix:
+    # offsets up to 2.7e-3, ~45% of a spacing)
+    function half_crossing(c, x0)
+        lo, hi = x0 - 4π / NC, x0 + 4π / NC
+        for _ = 1:60
+            mid = (lo + hi) / 2
+            _cheb_eval(c, mid) > 0.5 ? (lo = mid) : (hi = mid)
+        end
+        return (lo + hi) / 2
+    end
+    for s in range(0, 1; length = 5)
+        x0 = xF + s * π / (4NC)
+        E0 = a * x0 + b
+        c∞ = KPM.fermi_coefficients(a, b, E0; NC = NC)
+        cβ = KPM.fermi_coefficients(a, b, E0; beta = 1e9 / a, NC = NC)
+        @test abs(half_crossing(cβ, x0) - half_crossing(c∞, x0)) < 1e-10
+    end
 
     # undamped series reproduces the step away from x̃_F (Gibbs at the edge)
     c_bare = KPM.fermi_coefficients(a, b, Ef; NC = NC, kernel = (n, N) -> 1.0)

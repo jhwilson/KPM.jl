@@ -334,8 +334,10 @@ end
         mu2D = exact_mu2D(H, J, a, b, NC)
         kg = KPM.transport_distribution(mu2D, a, Ef; b = b, NH = N, volume = 1.0)
         kb = KPM.kubo_bastin_cond(mu2D, a, Ef; b = b, NH = N, area = 1.0)
-        # A 0.1 absolute margin isolates the shared KG/KB normalization at finite NC.
-        @test kb / kg ≈ 1 atol=0.1
+        # T = 0 longitudinal KB equals KG at Ef up to the band-edge region the
+        # shared edge_cutoff excludes: measured 5e-5 (NC = 256) and 2e-4
+        # (NC = 2048), unchanged by refining quad_N but moving with edge_cutoff.
+        @test kb / kg ≈ 1 atol=1e-3
         @test kg > 0
     end
 end
