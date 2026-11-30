@@ -434,6 +434,47 @@ end
     @test rg.Ds_over_pi ≈ 2 * r1.Ds_over_pi atol=1e-14
 end
 
+@testset "stiffness blocking resolves through kpm_2d_blocking" begin
+    opd = KPM.BdGOperator(
+        hsq;
+        mu = -0.7,
+        U = 2.0,
+        n = fill(0.4, 9),
+        Delta = fill(0.45 + 0.2im, 9),
+    )
+    common = (;
+        beta = 10.0,
+        eta = 0.3,
+        NC = 64,
+        NR = 3,
+        volume = 1.0,
+        disp = dispsq,
+        include_diamagnetic = true,
+    )
+    r_auto = KPM.superfluid_stiffness(opd, possq, qy; common...)
+    r_small = KPM.superfluid_stiffness(opd, possq, qy; common..., arr_size = 2, right_block = 3)
+    # Budget for exactly arr_size = 5 at right_block = 4: (5 + 4 + 7) blocks + 4×5 buffer.
+    block = 18 * 3 * sizeof(ComplexF64)
+    r_budget = KPM.superfluid_stiffness(
+        opd,
+        possq,
+        qy;
+        common...,
+        right_block = 4,
+        workspace_bytes = 16block + 20sizeof(ComplexF64),
+    )
+    for r in (r_small, r_budget), key in (:Pi_SC, :Pi_N, :Ds_over_pi_complete)
+        @test r[key] ≈ r_auto[key] rtol=1e-12
+    end
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        opd,
+        possq,
+        qy;
+        common...,
+        workspace_bytes = 0,
+    )
+end
+
 @testset "kpm_2d! parity zeroes skipped entries (overwrite contract)" begin
     opr = KPM.BdGOperator(
         hsq;

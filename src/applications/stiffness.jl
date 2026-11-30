@@ -402,16 +402,12 @@ end
 
 """
     _kpm2d_workspace(NH::Integer, NR::Integer;
-                     arr_size::Integer=3, right_block::Integer=16) -> NamedTuple
+                     arr_size::Integer, right_block::Integer) -> NamedTuple
 
-Allocate the complete workspace keyword set consumed by `kpm_2d!`.
+Allocate the complete workspace keyword set consumed by `kpm_2d!` for an
+already resolved blocking (see [`kpm_2d_blocking`](@ref)).
 """
-function _kpm2d_workspace(
-    NH::Integer,
-    NR::Integer;
-    arr_size::Integer = 3,
-    right_block::Integer = 16,
-)
+function _kpm2d_workspace(NH::Integer, NR::Integer; arr_size::Integer, right_block::Integer)
     NH > 0 || throw(ArgumentError("_kpm2d_workspace: NH must be positive (got $NH)"))
     NR > 0 || throw(ArgumentError("_kpm2d_workspace: NR must be positive (got $NR)"))
     arr_size >= 2 || throw(
@@ -482,6 +478,15 @@ the finite-size level spacing and the gap, and as a resolution rule use
 `eta >= 5*a_common*pi/NC`. Vertices are always built from the unrescaled
 assembled hopping.
 
+The two moment runs share one `kpm_2d!` workspace whose blocking is resolved
+once by [`kpm_2d_blocking`](@ref) with `NH = 2N` (the BdG dimension):
+`arr_size`, `right_block`, and `workspace_bytes` default to `:auto`, so the
+left recurrence block grows to the largest size the memory budget allows
+(capped at `NC`). Explicit integers are passed through unchanged.
+`workspace_bytes` budgets that shared workspace only; with
+`include_diamagnetic=true` the diamagnetic traces allocate three further
+`NH × NR` blocks after it is released.
+
 With a CUDA GPU active, both moment computations (and the optional
 diamagnetic traces) run on the device: the assembled BdG matrices, vertices,
 probes, and Chebyshev workspaces are moved automatically, while scale
@@ -508,8 +513,9 @@ function superfluid_stiffness(
     kernel = JacksonKernel,
     Np::Integer = 2 * NC,
     moment_parity::Symbol = :NONE,
-    arr_size::Integer = 3,
-    right_block::Integer = 16,
+    arr_size = :auto,
+    right_block = :auto,
+    workspace_bytes = :auto,
     rescale_eps::Real = 0.2,
     verbose::Integer = 0,
     include_diamagnetic::Bool = false,
@@ -593,13 +599,22 @@ function superfluid_stiffness(
             "Chebyshev recurrence is unstable (maximum probe norm $max_stability > 1.5); use rescale(...; bound=:gershgorin) or a larger eps.",
         )
     end
-    arr_size_int = Int(arr_size)
-    right_block_int = Int(right_block)
+    # One workspace serves both runs, so the budget is resolved once, after
+    # the operators are resident (the device budget is a fraction of free
+    # memory).
+    blocking = kpm_2d_blocking(
+        NH,
+        NR_int,
+        NC_int;
+        workspace_bytes = workspace_bytes,
+        arr_size = arr_size,
+        right_block = right_block,
+    )
     ws = _kpm2d_workspace(
         NH,
         NR_int;
-        arr_size = arr_size_int,
-        right_block = right_block_int,
+        arr_size = blocking.arr_size,
+        right_block = blocking.right_block,
     )
     mu_sc = zeros(dt_cplx, NC_int, NC_int)
     mu_n = zeros(dt_cplx, NC_int, NC_int)
@@ -614,8 +629,6 @@ function superfluid_stiffness(
         psi_in;
         ws...,
         moment_parity = moment_parity,
-        arr_size = arr_size_int,
-        right_block = right_block_int,
         verbose = verbose,
     )
     kpm_2d!(
@@ -629,10 +642,10 @@ function superfluid_stiffness(
         psi_in;
         ws...,
         moment_parity = moment_parity,
-        arr_size = arr_size_int,
-        right_block = right_block_int,
         verbose = verbose,
     )
+    # Unroot the workspace so the diamagnetic traces' buffers do not stack on it.
+    ws = nothing
 
     Np_int = Int(Np)
     Pi_SC = two_energy_response(
