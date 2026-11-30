@@ -156,46 +156,6 @@ function kubo_bastin_cond(
     return -2 * NH / (area * a^2) * real(acc)
 end
 
-function d_dc_cond_old(
-    μ,
-    a::Float64;
-    E_grid = nothing,
-    NC::Integer = 0,
-    kernel = JacksonKernel,
-)
-    μ=complex(μ)
-    μ=maybe_to_device(μ) # temporary
-
-    if (NC==0)
-        # if not specified, take full
-        NC = size(μ)[1]
-    else
-        if NC > size(μ)[1]
-            @warn "NC=$(NC) exceeds the maximum size of μ; decreased to $(size(μ)[1])."
-        end
-        NC = min(size(μ)[1], NC)
-    end
-
-    if isnothing(E_grid)
-        Erange = [-a+0.01, a-0.01]
-        Ntilde = 2 * NC
-        E_grid = collect(((0:(Ntilde)) .* (Erange[2]-Erange[1])) ./ Ntilde .+ Erange[1])
-    end
-
-    dσE_full = zeros(ComplexF64, size(E_grid))
-    idx = findall(abs.(E_grid) .< abs(a))
-
-    #process μtilde
-    μtilde = mu2D_apply_kernel_and_h(μ, NC, kernel)
-
-    for idx_ in idx
-        ϵ = E_grid[idx_] / a
-        dσE_full[idx_] = Γnmμnmαβ(μtilde, ϵ, NC) / ((1-ϵ^2)^2) / (a^2)
-    end
-
-    return E_grid, dσE_full
-end
-
 d_dc_cond(μ, a::Float64, E::Float64; kwargs...) = d_dc_cond(μ, a, [E]; kwargs...)
 
 function d_dc_cond(

@@ -52,49 +52,6 @@ function gram_schmidt(A)
     return A
 end
 
-"""
-Dot product each column of Vls with vector Vr, save in target.
-Each view has NR replica of NH. This function take the average.
-
-target: 1D Array (n), n >= NCcols.
-Vls: 1D Array of 2D views, shape (n), each view (NH, NR), where n >= NCcols.
-Vr: 2D Array, shape NH, NR
-NCcols: Integer, number of columns.
-"""
-function broadcast_dot_reduce_avg_2d_1d!(
-    target::Union{Array,SubArray},
-    Vls::Array{T,1} where {T<:SubArray{Ts,2} where Ts},
-    Vr::Array{T,2} where {T},
-    NR::Int64,
-    NCcols::Int64;
-    NC0::Int64 = 1,
-    NCstep::Int64 = 1,
-)
-    Threads.@threads for i = NC0:NCstep:NCcols
-        target[i] = dot(Vls[i], Vr) / NR
-    end
-    return nothing
-end
-
-const ArrTypes = Union{Array,SubArray}
-
-"""
-Column-pairwise dots: `target[i] = alpha * dot(Vl_arr[i], Vr_arr[i]) + beta[i]`,
-with `beta` a number or a vector. `Vl_arr`/`Vr_arr` are arrays of column views.
-"""
-function broadcast_dot_1d_1d!(
-    target::Union{Array,SubArray},
-    Vl_arr::Array{T} where {T<:ArrTypes},
-    Vr_arr::Array{T} where {T<:ArrTypes};
-    alpha::Number = 1.0,
-    beta::Union{Number,T} where {T<:ArrTypes} = 0.0,
-)
-    target .= dot.(Vl_arr, Vr_arr)
-    target .*= alpha
-    target .+= maybe_to_host(beta)
-    return nothing
-end
-
 # Moment reductions stay on the recurrence device. On the CPU `target` is the
 # caller's host matrix; the CUDA extension supplies a device accumulator and
 # copies it back once after the recurrence.
