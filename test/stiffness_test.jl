@@ -414,6 +414,158 @@ end
     @test isapprox(r_even.Ds_over_pi, r_none.Ds_over_pi; rtol = 1e-10)
 end
 
+@testset "moment_parity :EVEN guard (unitary chiral symmetry required)" begin
+    # Hermitian complex hopping: random bond phases on the 3x3 torus.
+    rng = Xoshiro(7)
+    I_, J_, V_ = findnz(hsq)
+    phases = Dict{Tuple{Int,Int},Float64}()
+    hc = sparse(
+        I_,
+        J_,
+        [
+            V_[k] * cis(
+                (I_[k] < J_[k] ? 1 : -1) * get!(phases, minmax(I_[k], J_[k]), randn(rng)),
+            ) for k in eachindex(V_)
+        ],
+        9,
+        9,
+    )
+    # Real odd-parity bond pairing on x bonds.
+    Dodd = spzeros(ComplexF64, 9, 9)
+    for k in eachindex(V_)
+        dispsq(I_[k], J_[k])[1] == 1 || continue
+        Dodd[I_[k], J_[k]] = 0.3
+        Dodd[J_[k], I_[k]] = -0.3
+    end
+    real_delta = 0.45 .+ 0.1 .* randn(rng, 9)
+    base = (; mu = -0.7, U = 2.0, n = fill(0.4, 9))
+    psi_id = Matrix{ComplexF64}(I, 18, 18)
+    common = (;
+        beta = 10.0,
+        eta = 0.15,
+        omega = 0.3,
+        NC = 128,
+        psi_in = psi_id,
+        volume = 1.0,
+        disp = dispsq,
+    )
+
+    allowed = (
+        KPM.BdGOperator(hsq; base..., D = Dodd, hole_convention = :conjugate),
+        KPM.BdGOperator(
+            hc;
+            base...,
+            Delta = cis(0.6) .* real_delta,
+            hole_convention = :intervalley,
+            assume_intervalley = true,
+        ),
+    )
+    for op in allowed
+        r_none = KPM.superfluid_stiffness(op, possq, qy; common..., moment_parity = :NONE)
+        r_even = KPM.superfluid_stiffness(op, possq, qy; common..., moment_parity = :EVEN)
+        @test isapprox(r_even.Pi_SC, r_none.Pi_SC; rtol = 1e-10)
+        @test isapprox(r_even.Pi_N, r_none.Pi_N; rtol = 1e-10)
+        @test isapprox(r_even.Ds_over_pi, r_none.Ds_over_pi; rtol = 1e-10)
+    end
+
+    refused = (
+        KPM.BdGOperator(hc; base..., Delta = real_delta, hole_convention = :conjugate),
+        KPM.BdGOperator(hsq; base..., Delta = [0.4cis(0.9i) for i = 1:9]),
+        # Real mixed parity; the random onsite part breaks translations, which
+        # would otherwise add an accidental chiral symmetry on this torus.
+        KPM.BdGOperator(
+            hsq;
+            base...,
+            D = Dodd + sparse(Diagonal(ComplexF64.(0.3 .* rand(rng, 9)))),
+            hole_convention = :conjugate,
+        ),
+    )
+    for op in refused
+        # Premise: the odd moments are nonzero far above roundoff (~1e-16).
+        Jq = KPM.nambu_current_q(
+            sparse(op.h),
+            possq,
+            qy;
+            disp = dispsq,
+            hole_convention = op.hole_convention,
+        )
+        Jmq = KPM.nambu_current_q(
+            sparse(op.h),
+            possq,
+            -qy;
+            disp = dispsq,
+            hole_convention = op.hole_convention,
+        )
+        mu = KPM.kpm_2d(KPM.rescale(op).H, Jq, Jmq, 32, 18, 18; psi_in = psi_id)
+        odd_max = maximum(abs(mu[n, m]) for n = 1:32, m = 1:32 if isodd(n + m))
+        @test odd_max > 1e-6 * maximum(abs, mu)
+        @test_throws ArgumentError KPM.superfluid_stiffness(
+            op,
+            possq,
+            qy;
+            common...,
+            moment_parity = :EVEN,
+        )
+    end
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        allowed[1],
+        possq,
+        qy;
+        common...,
+        moment_parity = :ODD,
+    )
+
+    # The accepted parity reaches both moment runs: with a few random probes
+    # the dropped odd entries are nonzero noise, so the estimates differ.
+    psi_few = KPM.random_phase_vectors(Xoshiro(1), 18, 2)
+    r_none = KPM.superfluid_stiffness(
+        allowed[1],
+        possq,
+        qy;
+        common...,
+        psi_in = psi_few,
+        moment_parity = :NONE,
+    )
+    r_even = KPM.superfluid_stiffness(
+        allowed[1],
+        possq,
+        qy;
+        common...,
+        psi_in = psi_few,
+        moment_parity = :EVEN,
+    )
+    @test abs(r_even.Pi_SC - r_none.Pi_SC) > 1e-6 * abs(r_none.Pi_SC)
+    @test abs(r_even.Pi_N - r_none.Pi_N) > 1e-6 * abs(r_none.Pi_N)
+
+    # Symmetry broken at the 1e-9 level leaves odd moments of that size; the
+    # roundoff-level guard must refuse these near misses.
+    h3 = sparse([0.2 -1.0 -0.6; -1.0 -0.1 -0.7; -0.6 -0.7 0.45])
+    pos3 = [0.0 0.0; 1.0 1.0; 2.0 0.0]
+    base3 = (; mu = -0.35, U = 1.2, n = [0.3, 0.2, 0.5])
+    near_misses = (
+        KPM.BdGOperator(Matrix(h3); base3..., D = [0.5 5e-9 0; 0 0.2 0; 0 0 0.1]),
+        KPM.BdGOperator(h3; base3..., Delta = [0.5, 0.3 + 2e-9im, 0.2]),
+        KPM.BdGOperator(
+            h3 + sparse([0.0 5e-9im 0; -5e-9im 0 0; 0 0 0]);
+            base3...,
+            hole_convention = :conjugate,
+        ),
+    )
+    for op in near_misses
+        @test_throws ArgumentError KPM.superfluid_stiffness(
+            op,
+            pos3,
+            [0.0, 0.7];
+            beta = 3.0,
+            eta = 0.2,
+            NC = 16,
+            volume = 3.0,
+            psi_in = Matrix{ComplexF64}(I, 6, 6),
+            moment_parity = :EVEN,
+        )
+    end
+end
+
 @testset "volume and g_J prefactor routing" begin
     opd = KPM.BdGOperator(
         hsq;
@@ -432,6 +584,144 @@ end
     @test r4.Ds_over_pi ≈ r1.Ds_over_pi / 4 atol=1e-14
     @test rg.Pi_SC ≈ 2 * r1.Pi_SC atol=1e-14
     @test rg.Ds_over_pi ≈ 2 * r1.Ds_over_pi atol=1e-14
+end
+
+@testset "superfluid_stiffness validates reconstruction inputs up front" begin
+    opd = KPM.BdGOperator(hsq; mu = -0.7, U = 2.0, n = fill(0.4, 9), Delta = fill(0.45, 9))
+    common = (; beta = 10.0, eta = 0.3, NC = 32, volume = 1.0, disp = dispsq)
+    # The malformed psi_in is rejected before any moment run; seeing the
+    # reconstruction message instead proves that validation comes first.
+    bad_psi = zeros(ComplexF64, 3, 1)
+    for (bad, msg) in (
+        ((; eta = -0.1), "eta must be nonnegative"),
+        ((; eta = 0.0, omega = 0.2), "eta=0 requires omega=0 and finite beta"),
+        ((; volume = 0.0), "volume must be positive"),
+        ((; beta = -1.0), "beta must be positive"),
+    )
+        err = try
+            KPM.superfluid_stiffness(opd, possq, qy; common..., psi_in = bad_psi, bad...)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin(msg, err.msg)
+    end
+
+    # A supplied psi_in sets the probe count, so a stale NR is ignored.
+    psi_id = Matrix{ComplexF64}(I, 18, 18)
+    r_id = KPM.superfluid_stiffness(opd, possq, qy; common..., psi_in = psi_id)
+    r_nr0 = KPM.superfluid_stiffness(opd, possq, qy; common..., psi_in = psi_id, NR = 0)
+    @test r_nr0.Pi_SC == r_id.Pi_SC && r_nr0.NR == 18
+    @test_throws ArgumentError KPM.superfluid_stiffness(opd, possq, qy; common..., NR = 0)
+    # omega = ±Inf is the infinite-frequency limit; only NaN is rejected.
+    r_inf =
+        KPM.superfluid_stiffness(opd, possq, qy; common..., psi_in = psi_id, omega = Inf)
+    @test r_inf.Pi_SC == 0 && r_inf.Pi_N == 0
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        opd,
+        possq,
+        qy;
+        common...,
+        omega = NaN,
+    )
+end
+
+@testset "supplied probes: gross misnormalization rejected, weighted frames accepted" begin
+    opd = KPM.BdGOperator(hsq; mu = -0.7, U = 2.0, n = fill(0.4, 9), Delta = fill(0.45, 9))
+    gaussian = randn(Xoshiro(5), ComplexF64, 18, 4)   # E|ψ|² = NH, not 1
+    common = (; beta = 10.0, eta = 0.3, NC = 32, volume = 1.0, disp = dispsq)
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        opd,
+        possq,
+        qy;
+        common...,
+        psi_in = gaussian,
+    )
+    @test_throws ArgumentError KPM.diamagnetic_term(
+        opd,
+        possq;
+        beta = 10.0,
+        NC = 32,
+        volume = 1.0,
+        disp = dispsq,
+        psi_in = gaussian,
+    )
+
+    # Exact weighted frame: 2N Ψ Ψ' / NR = I with columns of norm² 1.5 and 0.5.
+    psi_id = Matrix{ComplexF64}(I, 18, 18)
+    frame = hcat(sqrt(1.5) * psi_id, sqrt(0.5) * psi_id)
+    kw = (; common..., include_diamagnetic = true)
+    r_id = KPM.superfluid_stiffness(opd, possq, qy; kw..., psi_in = psi_id)
+    r_frame = KPM.superfluid_stiffness(opd, possq, qy; kw..., psi_in = frame)
+    for key in (:Pi_SC, :Pi_N, :Dia_SC, :Dia_N, :Ds_over_pi_complete)
+        @test r_frame[key] ≈ r_id[key] rtol=1e-12
+    end
+    dia(psi) = KPM.diamagnetic_term(
+        opd,
+        possq;
+        beta = 10.0,
+        NC = 32,
+        volume = 1.0,
+        disp = dispsq,
+        psi_in = psi,
+    )
+    @test dia(frame) ≈ dia(psi_id) rtol=1e-12
+end
+
+@testset "stiffness blocking resolves through kpm_2d_blocking" begin
+    opd = KPM.BdGOperator(
+        hsq;
+        mu = -0.7,
+        U = 2.0,
+        n = fill(0.4, 9),
+        Delta = fill(0.45 + 0.2im, 9),
+    )
+    common = (;
+        beta = 10.0,
+        eta = 0.3,
+        NC = 64,
+        NR = 3,
+        volume = 1.0,
+        disp = dispsq,
+        include_diamagnetic = true,
+    )
+    r_auto = KPM.superfluid_stiffness(opd, possq, qy; common...)
+    r_small =
+        KPM.superfluid_stiffness(opd, possq, qy; common..., arr_size = 2, right_block = 3)
+    # Budget for exactly arr_size = 5 at right_block = 4: (5 + 4 + 7) blocks + 4×5 buffer.
+    block = 18 * 3 * sizeof(ComplexF64)
+    budget = 16block + 20sizeof(ComplexF64)
+    r_budget = nothing
+    log = mktemp() do path, io
+        redirect_stdout(io) do
+            r_budget = KPM.superfluid_stiffness(
+                opd,
+                possq,
+                qy;
+                common...,
+                right_block = 4,
+                workspace_bytes = budget,
+                verbose = 1,
+            )
+        end
+        flush(io)
+        read(path, String)
+    end
+    # Both moment runs report the blocking they actually allocated.
+    @test count(
+        "kpm_2d blocking: arr_size=5, right_block=4, workspace=$budget bytes",
+        log,
+    ) == 2
+    for r in (r_small, r_budget), key in (:Pi_SC, :Pi_N, :Ds_over_pi_complete)
+        @test r[key] ≈ r_auto[key] rtol=1e-12
+    end
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        opd,
+        possq,
+        qy;
+        common...,
+        workspace_bytes = 0,
+    )
 end
 
 @testset "kpm_2d! parity zeroes skipped entries (overwrite contract)" begin
