@@ -1,5 +1,6 @@
 # Typed KPM front end. Typed wrappers for cpge, dc_long, and ldos_mu remain
-# follow-up work because those APIs take rescaled-unit energies.
+# follow-up work (cpge takes rescaled-unit energies; dc_long takes H_norm with
+# physical Ef, a, b; ldos_mu takes no energy).
 
 """
     RescaledHamiltonian(H, a, b)

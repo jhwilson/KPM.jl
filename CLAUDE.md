@@ -71,9 +71,9 @@ downward:
    `rng=Xoshiro(seed)` → `random_phase_vectors`. Typed wrappers for
    `optical_cond*`/`cpge`/`dc_long`/`ldos_mu` are known follow-up work
    (`optical_cond1/2` and `cpge` take energies/frequencies in *rescaled*
-   units; `dc_long` takes physical `Ef` and converts internally; `ldos_mu`
-   takes no energy). Design decision: value types + dispatch, **not** lazy
-   stateful result objects.
+   units; `dc_long` takes the rescaled `H_norm` with physical `Ef`, `a` and
+   `b`; `ldos_mu` takes no energy). Design decision: value types + dispatch,
+   **not** lazy stateful result objects.
 
 **GPU extension pattern** (`ext/KPMCUDAExt.jl`): the extension adds methods on
 CUDA-specific types only — `KPM.to_device`/`KPM.device_zeros` on `CUDADevice`,

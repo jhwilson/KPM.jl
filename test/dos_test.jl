@@ -192,6 +192,35 @@ end
     @test only(d2rho_center) ≈ KPM.dos0(mu, a; dE_order = 2) rtol = 1e-10
 end
 
+@testset "dos NC truncation == pre-sliced moments" begin
+    # NC = n must reconstruct from the first n moments with the kernel taken
+    # at order n, i.e. exactly what the call on μ[1:n] does.
+    rng = Xoshiro(29)
+    NC_full = 48
+    n = 20
+    a = 1.7
+    b = 0.35
+    mu = randn(rng, NC_full)
+    E_grid = b .+ a .* [-0.6, -0.1, 0.25, 0.8]
+    for dE_order in (0, 1)
+        _, ρ_n = KPM.dos(mu, a; b = b, E_grid = E_grid, NC = n, dE_order = dE_order)
+        _, ρ_ref = KPM.dos(mu[1:n], a; b = b, E_grid = E_grid, dE_order = dE_order)
+        @test ρ_n ≈ ρ_ref rtol = 1e-12
+        _, ρ_full = KPM.dos(mu, a; b = b, E_grid = E_grid, dE_order = dE_order)
+        @test !isapprox(ρ_n, ρ_full; rtol = 1e-3)
+    end
+    # the default energy grid is sized from the truncated NC as well
+    E_n, ρ_n = KPM.dos(mu, a; b = b, NC = n)
+    E_ref, ρ_ref = KPM.dos(mu[1:n], a; b = b)
+    @test E_n == E_ref
+    @test ρ_n ≈ ρ_ref rtol = 1e-12
+
+    m = KPM.DosMoments(mu, a, b, 1, 1)
+    m_ref = KPM.DosMoments(mu[1:n], a, b, 1, 1)
+    @test KPM.dos(m; E_grid = E_grid, NC = n)[2] ≈
+          KPM.dos(m_ref; E_grid = E_grid)[2] rtol = 1e-12
+end
+
 @testset "normalizeH: hermiticity check and center shift" begin
     rng = Xoshiro(3)
     A = sprandn(rng, ComplexF64, 100, 100, 0.05)
