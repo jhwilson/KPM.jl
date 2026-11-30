@@ -18,8 +18,8 @@ from moments produced by `kpm_2d`. The moment convention is
     mu2D[n,m] = Tr[Jalpha T_{m-1}(H_norm) Jbeta T_{n-1}(H_norm)] / D,
 
 where `H_norm = (H - b I) / a` and `D = NH`. Consequently the reconstruction
-row/node axis pairs with eigenstate `q`, the column/node axis pairs with
-eigenstate `p`, and the Fermi kernel has `+f(E_P)` on the row-node axis.
+row/node axis pairs with eigenstate `p`, the column/node axis pairs with
+eigenstate `q`, and the Fermi kernel has `+f(E_P)` on the row-node axis.
 
 Gauss--Chebyshev quadrature absorbs both spectral
 `1 / (pi sqrt(1-x^2))` weights, so there is no edge cutoff and no residual
