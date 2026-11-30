@@ -1069,8 +1069,9 @@ function _read_channel_amplitudes(
     ]
 end
 
+# `values` is `nonzeros(op.D)` or a staged copy of it.
 function _write_channel_amplitudes!(
-    op::BdGOperator,
+    values::AbstractVector,
     channels::Vector{PairingChannel},
     structure::Vector{Vector{Tuple{Int,Int}}},
     amplitudes,
@@ -1083,7 +1084,6 @@ function _write_channel_amplitudes!(
             ArgumentError("bdg_restore!: checkpoint amplitudes[$c] has invalid length"),
         )
     end
-    values = nonzeros(op.D)
     for c in eachindex(channels)
         parity_sign = channels[c].parity === :even ? 1.0 : -1.0
         for b in eachindex(channels[c].bonds)
@@ -1145,9 +1145,10 @@ end
 
 Restore a checkpointed BdG field state (`Δ`, `n`, and the chemical potential
 `μ`) into `op`. The checkpoint's `μ` overwrites `op.μ`. The checkpoint must
-have the same number of sites and interaction field as `op`. Version-1
-checkpoints are accepted and return `nothing` for their missing solver
-parameters.
+have the same number of sites and interaction field as `op`, and every value
+is converted and checked before `op` is modified, so a failed restore leaves
+it unchanged. Version-1 checkpoints are accepted and return `nothing` for
+their missing solver parameters.
 """
 function bdg_restore!(op::BdGOperator, path::AbstractString)
     state = open(deserialize, path)
@@ -1167,15 +1168,29 @@ function bdg_restore!(op::BdGOperator, path::AbstractString)
     )
     length(state.delta) == op.N ||
         throw(ArgumentError("bdg_restore!: checkpoint delta has invalid length"))
+    Δ = op.Δ
+    delta = copyto!(similar(Δ), state.delta)
+    n, mu, history, v_power = _staged_checkpoint_state(op, state)
+    params = state.version == 1 ? nothing : state.params
+    copyto!(Δ, delta)
+    copyto!(op.n, n)
+    op.μ = mu
+    return history, v_power, params
+end
+
+# Convert everything a restore assigns or returns before op is touched, so a
+# malformed checkpoint throws with op unchanged; the final assignments are
+# same-type copies that cannot fail.
+function _staged_checkpoint_state(op::BdGOperator, state)
     length(state.n) == op.N ||
         throw(ArgumentError("bdg_restore!: checkpoint n has invalid length"))
-    op.Δ .= state.delta
-    op.n .= state.n
-    op.μ = state.mu
-    params = state.version == 1 ? nothing : state.params
-    return copy(state.history),
-    state.v_power === nothing ? nothing : copy(state.v_power),
-    params
+    n = Vector{Float64}(state.n)
+    mu = Float64(state.mu)
+    isfinite(mu) ||
+        throw(ArgumentError("bdg_restore!: checkpoint chemical potential is not finite"))
+    history = copy(state.history)
+    v_power = state.v_power === nothing ? nothing : copy(state.v_power)
+    return n, mu, history, v_power
 end
 
 """
@@ -1184,8 +1199,8 @@ end
 Restore a version-3 channel checkpoint (channel amplitudes, `n`, and the
 chemical potential `μ`, which overwrites `op.μ`), validating its site count,
 Hartree interaction, hole convention, channels, and fixed pairing entries.
-Validation completes before `op` is modified, so a failed restore leaves it
-unchanged.
+Every value is converted and checked before `op` is modified, so a failed
+restore leaves it unchanged.
 """
 function bdg_restore!(
     op::BdGOperator,
@@ -1212,8 +1227,6 @@ function bdg_restore!(
             "bdg_restore!: checkpoint hole convention does not match the operator",
         ),
     )
-    length(state.n) == op.N ||
-        throw(ArgumentError("bdg_restore!: checkpoint n has invalid length"))
     length(state.channels) == length(channels) ||
         throw(ArgumentError("bdg_restore!: checkpoint channel count does not match"))
     for c in eachindex(channels)
@@ -1231,6 +1244,10 @@ function bdg_restore!(
         )
     end
     structure = _channel_structure(op, channels, "bdg_restore!")
+    D_values = copy(nonzeros(op.D))
+    _write_channel_amplitudes!(D_values, channels, structure, state.amplitudes)
+    n, mu, history, v_power = _staged_checkpoint_state(op, state)
+    params = state.params
     triplets = state.D_triplets
     saved_D = sparse(triplets.I, triplets.J, triplets.V, op.N, op.N)
     channel_slots = Set{Tuple{Int,Int}}()
@@ -1250,18 +1267,15 @@ function bdg_restore!(
             )
         end
     end
-    # all validation precedes the first mutation, so a throwing restore
-    # leaves op untouched
-    _write_channel_amplitudes!(op, channels, structure, state.amplitudes)
-    op.n .= state.n
-    op.μ = state.mu
-    return copy(state.history),
-    state.v_power === nothing ? nothing : copy(state.v_power),
-    state.params
+    copyto!(nonzeros(op.D), D_values)
+    copyto!(op.n, n)
+    op.μ = mu
+    return history, v_power, params
 end
 
 # The restored μ replaces the operator's: restart continues the checkpointed
-# SCF state, so a μ mismatch is reported alongside solver parameters.
+# SCF state, so a μ mismatch is reported alongside solver parameters. μ is
+# compared numerically (±0 agree); NaN differs from everything except NaN.
 function _warn_restart_differences(params, saved_params, mu_saved, mu_current)
     differences = String[]
     if saved_params !== nothing
@@ -1276,7 +1290,10 @@ function _warn_restart_differences(params, saved_params, mu_saved, mu_current)
             )
         end
     end
-    isequal(mu_saved, mu_current) || push!(
+    mu_differs =
+        isnan(mu_saved) || isnan(mu_current) ? !(isnan(mu_saved) && isnan(mu_current)) :
+        mu_saved != mu_current
+    mu_differs && push!(
         differences,
         "μ: saved=$(repr(mu_saved)), current=$(repr(mu_current)) (the saved μ is restored)",
     )
@@ -1881,7 +1898,7 @@ function bdg_solve!(
             amplitudes[c] .= view(flat, (offset+1):(offset+nb))
             offset += nb
         end
-        _write_channel_amplitudes!(op, channels, structure, amplitudes)
+        _write_channel_amplitudes!(nonzeros(op.D), channels, structure, amplitudes)
         update_density && (@views op.n .= x[(2namplitudes+1):(2namplitudes+op.N)])
         return nothing
     end
@@ -1926,7 +1943,7 @@ function bdg_solve!(
         for c in eachindex(amplitudes), b in eachindex(amplitudes[c])
             amplitudes[c][b] = (1 - mix) * amplitudes[c][b] + mix * amplitudes_new[c][b]
         end
-        _write_channel_amplitudes!(op, channels, structure, amplitudes)
+        _write_channel_amplitudes!(nonzeros(op.D), channels, structure, amplitudes)
         if update_density
             @. op.n = (1 - mix) * op.n + mix * n_new
         end

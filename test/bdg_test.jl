@@ -4,6 +4,7 @@ using LinearAlgebra
 using SparseArrays
 using Random
 using Serialization
+using Logging
 using KPM
 
 isdefined(@__MODULE__, :EDReference) || include("ed_reference.jl")
@@ -817,4 +818,64 @@ end
         mixing = :anderson,
         anderson_history = 0,
     )
+end
+
+@testset "legacy restore is all-or-nothing; μ restart warning" begin
+    N = BdG_N
+    Uv = fill(BdG_U, N)
+    make_op(mu) = KPM.BdGOperator(
+        BdG_h;
+        mu = mu,
+        U = Uv,
+        n = [0.1, 0.2, 0.3, 0.4],
+        Delta = ComplexF64[0.2, 0.3, 0.4, 0.5],
+    )
+    mktempdir() do dir
+        base = (
+            delta = ComplexF64[0.9, 0.8, 0.7, 0.6],
+            n = [0.8, 0.7, 0.6, 0.5],
+            mu = 0.0,
+            U = Uv,
+            N = N,
+            history = NamedTuple[],
+            v_power = nothing,
+        )
+        good_v1 = merge((version = 1,), base)
+        good_v2 = merge((version = 2,), base, (params = (beta = 8.0,),))
+        bad_states = (
+            merge(good_v1, (n = Any[0.8, "bad", 0.6, 0.5],)),
+            merge(good_v2, (n = Any[0.8, "bad", 0.6, 0.5],)),
+            merge(good_v1, (delta = Any[0.9, "bad", 0.7, 0.6],)),
+            merge(good_v1, (mu = "bad",)),
+            merge(good_v2, (mu = NaN,)),
+            merge((version = 2,), base),   # v2 without params
+        )
+        for (k, state) in enumerate(bad_states)
+            path = joinpath(dir, "bad-$k.bin")
+            open(io -> serialize(io, state), path, "w")
+            op = make_op(0.3)
+            Δ0, n0, μ0 = copy(op.Δ), copy(op.n), op.μ
+            @test_throws Exception KPM.bdg_restore!(op, path)
+            @test op.Δ == Δ0
+            @test op.n == n0
+            @test op.μ === μ0
+        end
+
+        # v1 checkpoints carry no solver params; the μ comparison must still run
+        v1_path = joinpath(dir, "good-v1.bin")
+        open(io -> serialize(io, good_v1), v1_path, "w")
+        solve(op) = KPM.bdg_solve!(op; beta = 8.0, NC = 64, maxiter = 1, restart = v1_path)
+        op_far = make_op(0.25)
+        @test_logs (:warn, r"μ: saved=0\.0, current=0\.25") match_mode = :any solve(op_far)
+        @test op_far.μ === 0.0
+        for mu_same in (0.0, -0.0)   # numerically equal μ, including signed zero
+            @test_logs min_level = Logging.Warn solve(make_op(mu_same))
+        end
+    end
+
+    p = (beta = 1.0,)
+    @test_logs min_level = Logging.Warn KPM._warn_restart_differences(p, p, 0.0, -0.0)
+    @test_logs min_level = Logging.Warn KPM._warn_restart_differences(p, p, NaN, NaN)
+    @test_logs (:warn, r"μ: saved=NaN") KPM._warn_restart_differences(p, p, NaN, 0.1)
+    @test_logs (:warn, r"current=NaN") KPM._warn_restart_differences(p, p, 0.1, NaN)
 end
