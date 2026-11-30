@@ -17,7 +17,7 @@ This package is currently unregistered. Install the latest version directly from
 
 Notes:
 
-- The package supports CUDA.jl versions 4 and 5.
+- The optional GPU extension supports CUDA.jl version 5.
 - After installation import with:
 
 ```julia
@@ -221,7 +221,12 @@ Notes:
   conductivities by `a²`).
 - Pass `rng=Xoshiro(seed)` to `dos_moments`, `cond_moments`, or
   `current_moments` for reproducible
-  random-phase probe vectors; pass `psi_in` to supply your own.
+  random-phase probe vectors; pass `psi_in` to supply your own (or the
+  bra/ket pair `psi_in_l`, `psi_in_r` to `cond_moments`).
+- `rescale(H; fixed_a=a, fixed_b=b)` skips the spectral estimate and uses a
+  caller-chosen scale and centre, e.g. to share one `(a, b)` across disorder
+  realizations or boundary twists; the spectrum of `(H - b I)/a` must then
+  lie inside (-1, 1).
 - The typed methods are thin wrappers over the raw-array functions documented
   below — same code paths, same conventions — and the raw interface remains
   fully supported.
@@ -683,9 +688,15 @@ LorentzKernels
 Below is a concise list of the main public APIs provided by the package.
 
 - Typed front end (recommended):
-  - `rescale` → `RescaledHamiltonian`
+  - `rescale` → `RescaledHamiltonian` (`fixed_a`, `fixed_b` for a
+    caller-chosen scale and centre)
   - `dos_moments` → `DosMoments`; `cond_moments` → `ConductivityMoments`;
     `current_moments` → `CurrentMoments`
+  - `green_moments`, `ldos_moments` → `GreenMoments`; reconstruction via
+    `greens(m, E)`, `ldos(m, E)`, `spectral_function(m, E)`,
+    `spectral_weights(m)`
+  - BdG: `bdg_local_moments` → `LocalBdGMoments`; `bdg_channel_moments` →
+    `ChannelBdGMoments`; field updates via `bdg_update(m; beta)`
   - reconstruction via the same names as the raw interface: `dos(m)`,
     `dos0(m)`, `kubo_bastin_cond(m, Ef; area)`, `d_dc_cond(m, E)`,
     `dc_cond0(m)`, `dc_cond_single(m, Ef)`, `optical_cond(m2, omega; area)`
@@ -700,9 +711,10 @@ Below is a concise list of the main public APIs provided by the package.
   - `kpm_2d`, `kpm_2d!`
   - `kpm_3d`, `kpm_3d!`
 
-- DOS / LDOS:
+- DOS / LDOS / Green functions:
   - `dos`, `dos0`
   - `ldos_mu`
+  - `greens`, `ldos`, `spectral_function` (raw moments and `GreenMoments`)
 
 - Unitary evolution:
   - `evolve` (typed; adaptive `NC` via `evolution_order`)
@@ -724,7 +736,7 @@ Below is a concise list of the main public APIs provided by the package.
 - Kernels:
   - `JacksonKernel`, `LorentzKernels`
 
-- Utilities (KPM.Utils / device helpers):
+- Utilities and device helpers:
   - `wrapAdd`, `normalizeH`, `isNotBoundary`, `timestamp`
   - device helpers: `whichcore`, `maybe_to_device`, `maybe_to_host`, `maybe_on_device_rand`, `maybe_on_device_zeros`
 

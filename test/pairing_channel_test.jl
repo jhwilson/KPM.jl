@@ -430,6 +430,23 @@ end
         # device, so it must be bitwise identical even under GPU.
         @test op_restart.n == op_full.n
 
+        # restart restores the checkpoint μ and reports the mismatch
+        op_mu = make_op()
+        op_mu.μ = 0.3
+        @test_logs (:warn, r"μ: saved=0\.2, current=0\.3") match_mode = :any KPM.bdg_solve!(
+            op_mu,
+            [channel];
+            beta = 8.0,
+            NC = 256,
+            g_rho = 1,
+            mix = 0.3,
+            update_density = false,
+            tol_delta = 1e-14,
+            maxiter = 1,
+            restart = checkpoint,
+        )
+        @test op_mu.μ == 0.2
+
         mismatch = KPM.PairingChannel(bonds, 1.0, 2.5, :odd)
         @test_throws ArgumentError KPM.bdg_restore!(make_op(), [mismatch], checkpoint)
         weight_mismatch = KPM.PairingChannel(bonds, 2.0, 3.0, :odd)
@@ -478,6 +495,25 @@ end
             [fixed_channel],
             fixed_checkpoint,
         )
+        # a restore that would rewrite the channel amplitude must still leave
+        # op untouched when the fixed-entry validation throws
+        rewrite_checkpoint = joinpath(dir, "fixed-D-rewrite-checkpoint.bin")
+        KPM.bdg_checkpoint(
+            rewrite_checkpoint,
+            fixed_op,
+            [fixed_channel],
+            [ComplexF64[0.5]],
+            NamedTuple[],
+            nothing,
+            (beta = 8.0,),
+        )
+        D_before = copy(wrong_op.D)
+        @test_throws ArgumentError KPM.bdg_restore!(
+            wrong_op,
+            [fixed_channel],
+            rewrite_checkpoint,
+        )
+        @test wrong_op.D == D_before
 
         legacy =
             KPM.BdGOperator(h; mu = 0.2, U = 0.0, n = zeros(N), Delta = fill(0.3 + 0im, N))
@@ -633,4 +669,65 @@ end
         "target-filling bisection did not converge",
         sprint(showerror, exhaustion_error),
     )
+end
+
+@testset "channel restore is all-or-nothing" begin
+    h2 = sparse([0.0 1.0; 1.0 0.0])
+    onsite = KPM.PairingChannel([(1, 1), (2, 2)], 1.0, 1.0, :even)
+    make_op(D) = KPM.BdGOperator(
+        h2;
+        mu = 0.2,
+        U = 0.0,
+        n = [0.1, 0.2],
+        D = D,
+        hole_convention = :conjugate,
+    )
+    snapshot(op) = (findnz(op.D), copy(op.n), op.μ)
+    mktempdir() do dir
+        # writer-generated: a complex amplitude cannot be stored in a real D,
+        # and the failure is on the second amplitude
+        complex_path = joinpath(dir, "complex.bin")
+        writer = make_op(sparse(Diagonal(ComplexF64[0.9, 0.8im])))
+        KPM.bdg_checkpoint(
+            complex_path,
+            writer,
+            [onsite],
+            [ComplexF64[0.9, 0.8im]],
+            NamedTuple[],
+            nothing,
+            (beta = 8.0,),
+        )
+        real_op = make_op(sparse(Diagonal([0.2, 0.3])))
+        before = snapshot(real_op)
+        @test_throws InexactError KPM.bdg_restore!(real_op, [onsite], complex_path)
+        @test snapshot(real_op) == before
+
+        # valid amplitudes, but density or μ that fails conversion
+        good_path = joinpath(dir, "good.bin")
+        KPM.bdg_checkpoint(
+            good_path,
+            make_op(sparse(Diagonal([0.5, 0.6]))),
+            [onsite],
+            [ComplexF64[0.5, 0.6]],
+            NamedTuple[],
+            nothing,
+            (beta = 8.0,),
+        )
+        good = open(KPM.deserialize, good_path)
+        for (k, bad) in enumerate((
+            merge(good, (n = Any[0.8, "bad"],)),
+            merge(good, (mu = "bad",)),
+        ))
+            path = joinpath(dir, "bad-$k.bin")
+            open(io -> KPM.serialize(io, bad), path, "w")
+            op = make_op(sparse(Diagonal([0.2, 0.3])))
+            before = snapshot(op)
+            @test_throws Exception KPM.bdg_restore!(op, [onsite], path)
+            @test snapshot(op) == before
+        end
+
+        op = make_op(sparse(Diagonal([0.2, 0.3])))
+        KPM.bdg_restore!(op, [onsite], good_path)
+        @test nonzeros(op.D) == [0.5, 0.6]
+    end
 end
