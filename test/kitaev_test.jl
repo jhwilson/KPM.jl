@@ -168,3 +168,65 @@ end
     @test KPM.nambu_current_q(h, pos, q; hole_convention = :conjugate) ==
           KPM.nambu_current_q(h, pos, q; hole_convention = :singlet)
 end
+
+@testset "Kitaev ring stiffness: full Nambu layout needs g_J = 1/2" begin
+    # Independent reference: the many-body free energy of the spinless ring in
+    # its 2^N Fock space, H(A) = Σ_ij h_ij e^{iA d_ij} c†_i c_j - μ Σ n_i
+    # + Σ_i (Δ c†_i c†_{i+1} + h.c.), so Ds/π = (F''_SC - F''_N) / N at q = 0.
+    N = 4
+    mu = -0.3
+    beta = 6.0
+    Delta_p = 0.35
+    h, D = kitaev_ring(N; t = 1.0, Delta_p = Delta_p)
+    pos = reshape(collect(0.0:(N-1)), N, 1)
+    disp(i, j) = [mod(pos[i, 1] - pos[j, 1] + N / 2, N) - N / 2]
+
+    # Jordan–Wigner creation operators; mode m is bit m-1.
+    cdag = map(1:N) do m
+        C = zeros(2^N, 2^N)
+        for s = 0:(2^N-1)
+            iszero((s >> (m - 1)) & 1) || continue
+            C[(s|(1<<(m-1)))+1, s+1] = (-1)^count_ones(s & ((1 << (m - 1)) - 1))
+        end
+        C
+    end
+    function fock_free_energy(A, Δ)
+        H = zeros(ComplexF64, 2^N, 2^N)
+        for i = 1:N
+            j = mod1(i + 1, N)
+            for (a, b) in ((i, j), (j, i))
+                H .+= h[a, b] * cis(A * disp(a, b)[1]) .* (cdag[a] * cdag[b]')
+            end
+            H .-= mu .* (cdag[i] * cdag[i]')
+            P = Δ .* (cdag[i] * cdag[j])
+            H .+= P .+ P'
+        end
+        E = eigvals(Hermitian(H))
+        return minimum(E) - log(sum(exp.(-beta .* (E .- minimum(E))))) / beta
+    end
+    δ = 1e-3
+    curvature(Δ) =
+        (fock_free_energy(δ, Δ) - 2fock_free_energy(0.0, Δ) + fock_free_energy(-δ, Δ)) / δ^2
+    reference = (curvature(Delta_p) - curvature(0.0)) / N
+
+    op = KPM.BdGOperator(h; mu = mu, U = 0.0, D = D, hole_convention = :conjugate)
+    r = KPM.superfluid_stiffness(
+        op,
+        pos,
+        [0.0];
+        disp = disp,
+        beta = beta,
+        eta = 0.0,
+        NC = 512,
+        psi_in = Matrix{ComplexF64}(I, 2N, 2N),
+        volume = N,
+        g_J = 1 / 2,
+        include_diamagnetic = true,
+    )
+    println(
+        "Kitaev ring stiffness: Fock-space curvature=$(reference), KPM(g_J=1/2)=$(r.Ds_over_pi_complete), relerr=$(abs(r.Ds_over_pi_complete - reference) / reference)",
+    )
+    # The residual is the NC = 512 Jackson broadening (it falls ~4x per NC
+    # doubling); the finite-difference error is ~1e-6.
+    @test r.Ds_over_pi_complete ≈ reference rtol=1e-3
+end

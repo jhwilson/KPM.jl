@@ -300,6 +300,12 @@ Chebyshev moments are probe-averaged estimates of
 There is no `a`-Jacobian because the spectral `1/a` cancels `dE = a dx`, as
 in `bdg_update`.
 
+`g_J` depends on the Nambu layout, which the package does not infer. In the
+reduced `(c_up, c_down^dagger)` layout every fermion mode appears once in the
+spinor and `g_J = 1`. In a full `(c, c^dagger)` layout (spinless Kitaev, or
+explicit spin with `i sigma_y Delta` pairing) every mode appears twice,
+`H_mb = (1/2) Psi^dagger H_BdG Psi`, and the correct value is `g_J = 1/2`.
+
 The primary entry point is `superfluid_stiffness(...; include_diamagnetic=true)`, which evaluates superconducting and normal terms
 with common probes and a common scale (and passes its already device-resident
 scaled operator via the internal `Hs` keyword; when supplied, `Hs.a` must
@@ -503,6 +509,13 @@ scan several commensurate wavevectors for extrapolation. Choose `eta` between
 the finite-size level spacing and the gap, and as a resolution rule use
 `eta >= 5*a_common*pi/NC`. Vertices are always built from the unrescaled
 assembled hopping.
+
+All returned responses carry the prefactor `g_J * 2N / volume`, and `g_J`
+depends on the Nambu layout, which the package does not infer. In the reduced
+`(c_up, c_down^dagger)` layout every fermion mode appears once in the spinor
+and `g_J = 1`. In a full `(c, c^dagger)` layout (spinless Kitaev, or explicit
+spin with `i sigma_y Delta` pairing) every mode appears twice,
+`H_mb = (1/2) Psi^dagger H_BdG Psi`, and the correct value is `g_J = 1/2`.
 
 The two moment runs share one `kpm_2d!` workspace whose blocking is resolved
 once by [`kpm_2d_blocking`](@ref) with `NH = 2N` (the BdG dimension):

@@ -293,6 +293,10 @@ scf = KPM.bdg_solve!(op, [channel]; beta=8.0, NC=512, mix=0.3,
                      update_density=false, g_rho=1)
 ```
 
+This chain uses the full `(c, c^dagger)` Nambu layout, so every fermion mode
+appears twice in the spinor; a stiffness computed from it needs
+`superfluid_stiffness(...; g_J=1/2)` (see the conventions table).
+
 The self-consistency unknowns are the **per-bond amplitudes**
 `Delta_b = -V_b (F_ij + s F_ji)/2` (`s = ±1` per the channel parity;
 `F_ij = <c_j c_i>`-type anomalous averages extracted from the same
@@ -326,10 +330,10 @@ A caller-supplied Hartree operator is explicit future work.
 | Interaction sign | `U > 0` is attractive: `H_int = -U sum n_up n_down` and `Delta_i = -U_i<c_down c_up>`. |
 | Hartree | `-(U/2) n_i`, with full site density; there is no double-counting correction, and the absorbed constant is **not** split from `mu`. |
 | Chemical potential | It is inside `H_BdG`, so all Fermi factors are at quasiparticle energy `0`. |
-| Degeneracies | The reduced block integrates one spin species, so the default `g_rho=2` reconstructs the full spin-singlet site density (filling in `[0,2]`, consistent with the `-(U/2)n` Hartree term); `g_rho=1` gives per-spin density. `g_J` multiplies the response. Neither is applied silently. |
+| Degeneracies | The reduced block integrates one spin species, so the default `g_rho=2` reconstructs the full spin-singlet site density (filling in `[0,2]`, consistent with the `-(U/2)n` Hartree term); `g_rho=1` gives per-spin density. `g_J` multiplies the response and depends on the Nambu layout: `g_J=1` in the reduced `(c_up, c_down^dagger)` layout, where every fermion mode appears once in the spinor; `g_J=1/2` in a full `(c, c^dagger)` layout (spinless Kitaev, explicit spin with `i sigma_y Delta`), where every mode appears twice and `H_mb = (1/2) Psi^dagger H_BdG Psi`. Neither is applied silently. |
 | Volume | The response is per caller-supplied `volume`, in the caller's units. |
 | Rescaling | `b=0` (radial bound); `a=2*radius/(2-eps)` from hardened multi-start power iteration with default `eps=0.2`. Runtime recurrence guards abort loudly if the spectrum escapes `(-1,1)`; `rescale(op; bound=:gershgorin)` gives a certified upper bound for assembled operators, and `radius=...` accepts a known bound. |
-| Stiffness definition | `Ds/pi = Re Pi_N - Re Pi_SC` (paramagnetic-only, exact for linear dispersion), with paired probes, `NC`, kernel, `Np`, `eta`, chemical potential, and Hartree field; both states share a common Chebyshev scale `a_common = max(a_SC, a_N)` so the finite-`NC` broadening is identical in the subtraction. `include_diamagnetic=true` adds the lattice diamagnetic difference: `Ds_over_pi_complete = (Re Pi_N - Re Pi_SC) + (Dia_SC - Dia_N)`, anchored against the free-energy curvature `(2 g_J/V)(F''_SC - F''_N)` in the tests. |
+| Stiffness definition | `Ds/pi = Re Pi_N - Re Pi_SC` (paramagnetic-only, exact for linear dispersion), with paired probes, `NC`, kernel, `Np`, `eta`, chemical potential, and Hartree field; both states share a common Chebyshev scale `a_common = max(a_SC, a_N)` so the finite-`NC` broadening is identical in the subtraction. `include_diamagnetic=true` adds the lattice diamagnetic difference: `Ds_over_pi_complete = (Re Pi_N - Re Pi_SC) + (Dia_SC - Dia_N)`, anchored in the tests against the BdG free-energy curvature `(2 g_J/V)(F''_SC - F''_N)` (reduced layout, cosine-modulated `A` at `q ≠ 0`) and against the many-body Fock-space curvature of a full-layout Kitaev ring at `q = 0` with `g_J = 1/2`. |
 | Rigid-`Delta` convention (bond pairing) | This is the package's fixed-gauge, rigid-`D` functional: the vector potential adds Peierls phases to kinetic bonds only, while `D` contributes no current or diamagnetic vertex. It reduces to the standard mean-field Kubo (Scalapino–White–Zhang) treatment for onsite pairing, and the free-energy-curvature anchor tests exactly this functional. Local gauge covariance of a nonlocal pair field and the charge-`2e` pairing response are out of scope. |
 | `q` and `eta` guidance | Choose `q=2pi/L` transverse to `dir` and commensurate with the torus. Choose `eta` between the finite-size level spacing and the gap, with `eta >= 5 a pi / NC`. |
 
