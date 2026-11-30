@@ -546,3 +546,35 @@ end
     @test_throws ArgumentError KPM.rescale(H_asym; fixed_b = 0.5)
     @test_throws ArgumentError KPM.rescale(H_asym; center = true, fixed_a = 3, fixed_b = 0.5)
 end
+
+@testset "explicitly parameterized constructors" begin
+    Hd = zeros(2, 2)
+    hx = KPM.RescaledHamiltonian{Matrix{Float64}}(Hd, 2, 0.5)
+    hi = KPM.RescaledHamiltonian(Hd, 2, 0.5)
+    @test typeof(hx) === typeof(hi)
+    @test (hx.H, hx.a, hx.b) == (hi.H, hi.a, hi.b)
+    @test_throws ArgumentError KPM.RescaledHamiltonian{Matrix{Float64}}(Hd, -1.0, 0.0)
+    @test_throws ArgumentError KPM.RescaledHamiltonian{Matrix{Float64}}(Hd, 1.0, NaN)
+
+    mu = ComplexF64[0, 1]
+    mx = KPM.CurrentMoments{ComplexF64}(mu, 1.0, 0.0, 2, 1)
+    mi = KPM.CurrentMoments(mu, 1.0, 0.0, 2, 1)
+    @test typeof(mx) === typeof(mi)
+    @test (mx.mu, mx.a, mx.b, mx.NH, mx.NR) == (mi.mu, mi.a, mi.b, mi.NH, mi.NR)
+    @test_throws ArgumentError KPM.CurrentMoments{ComplexF64}(mu, 0.0, 0.0, 2, 1)
+    @test_throws ArgumentError KPM.CurrentMoments{ComplexF64}(mu, 1.0, Inf, 2, 1)
+end
+
+@testset "rescale fixed centre: exact formula across storage and eltype" begin
+    rng = Xoshiro(71)
+    A = randn(rng, ComplexF64, 12, 12)
+    Hc = (A + A') ./ 2
+    Hr = real.(Hc)
+    a_fix, b_fix = 4.0, -0.7
+    for H_any in (Hr, Hc, sparse(Hr), sparse(Hc))
+        hf = KPM.rescale(H_any; fixed_a = a_fix, fixed_b = b_fix)
+        @test hf.H == (H_any - b_fix * I) / a_fix
+        @test typeof(hf.H) == typeof(H_any)
+        @test (hf.a, hf.b) === (a_fix, b_fix)
+    end
+end

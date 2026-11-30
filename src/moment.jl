@@ -185,8 +185,8 @@ The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
 place arrays to avoid repetitive allocation and GC. They are automatically
 created if not set. However, when using `KPM_2D!` for many times, it
 is beneficial to reuse those arrays.  CONVENTION: args with `ψ` are all
-working space arr. All are `dt_cplx` (`ComplexF64`) arrays on the active
-device. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
+working space arr. The defaults are allocated as `dt_cplx` (`ComplexF64`)
+arrays on the active device. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
 (from [`kpm_2d_blocking`](@ref), or read off the supplied `ψall_l`,
 `JTnHJψr`, or `μblock`).
 

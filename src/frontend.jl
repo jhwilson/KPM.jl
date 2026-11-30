@@ -13,11 +13,12 @@ struct RescaledHamiltonian{TH}
     H::TH
     a::Float64
     b::Float64
-    function RescaledHamiltonian(H::TH, a, b) where {TH}
+    function RescaledHamiltonian{TH}(H, a, b) where {TH}
         af, bf = _checked_scale("RescaledHamiltonian", a, b)
         new{TH}(H, af, bf)
     end
 end
+RescaledHamiltonian(H::TH, a, b) where {TH} = RescaledHamiltonian{TH}(H, a, b)
 
 function _checked_scale(name, a, b)
     af = Float64(a)
@@ -98,7 +99,7 @@ struct CurrentMoments{T} <: AbstractMoments
     b::Float64
     NH::Int
     NR::Int
-    function CurrentMoments(mu::Vector{T}, a, b, NH, NR) where {T}
+    function CurrentMoments{T}(mu, a, b, NH, NR) where {T}
         NH > 0 && NR > 0 || throw(
             ArgumentError(
                 "CurrentMoments: NH and NR must be positive (got NH=$NH, NR=$NR)",
@@ -107,6 +108,8 @@ struct CurrentMoments{T} <: AbstractMoments
         new{T}(mu, _checked_scale("CurrentMoments", a, b)..., NH, NR)
     end
 end
+CurrentMoments(mu::Vector{T}, a, b, NH, NR) where {T} =
+    CurrentMoments{T}(mu, a, b, NH, NR)
 
 """
     GreenMoments(mu, a, b, NH)
@@ -404,7 +407,8 @@ end
 Compute one-dimensional current moments for the rescaled Hamiltonian in `h`.
 With `rng`, probes follow [`random_phase_vectors`](@ref), so equal fresh RNG
 states reproduce equal moments. With `psi_in`, its columns are used as
-supplied and `NR` must equal their number. `NC` must be at least 2. `J` is
+supplied and `NR` must equal their number (with either `NR_parallel`
+setting; a wider block is rejected, not truncated). `NC` must be at least 2. `J` is
 user data and must be built from the original, unrescaled Hamiltonian;
 building it from `h.H` changes its physical normalization. Extra keywords are
 forwarded to [`kpm_1d_current`](@ref).
