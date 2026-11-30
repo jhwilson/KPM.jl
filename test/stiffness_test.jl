@@ -423,7 +423,9 @@ end
         I_,
         J_,
         [
-            V_[k] * cis((I_[k] < J_[k] ? 1 : -1) * get!(phases, minmax(I_[k], J_[k]), randn(rng))) for k in eachindex(V_)
+            V_[k] * cis(
+                (I_[k] < J_[k] ? 1 : -1) * get!(phases, minmax(I_[k], J_[k]), randn(rng)),
+            ) for k in eachindex(V_)
         ],
         9,
         9,
@@ -599,7 +601,8 @@ end
         include_diamagnetic = true,
     )
     r_auto = KPM.superfluid_stiffness(opd, possq, qy; common...)
-    r_small = KPM.superfluid_stiffness(opd, possq, qy; common..., arr_size = 2, right_block = 3)
+    r_small =
+        KPM.superfluid_stiffness(opd, possq, qy; common..., arr_size = 2, right_block = 3)
     # Budget for exactly arr_size = 5 at right_block = 4: (5 + 4 + 7) blocks + 4×5 buffer.
     block = 18 * 3 * sizeof(ComplexF64)
     r_budget = KPM.superfluid_stiffness(

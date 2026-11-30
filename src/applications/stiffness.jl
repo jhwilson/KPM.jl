@@ -621,11 +621,13 @@ function superfluid_stiffness(
             "superfluid_stiffness: moment_parity must be :NONE or :EVEN (got $moment_parity)",
         ),
     )
-    moment_parity === :EVEN && !_even_parity_exact(op) && throw(
-        ArgumentError(
-            "superfluid_stiffness: moment_parity=:EVEN is exact only if the odd moments vanish identically; this requires a real h (or hole_convention=:intervalley) and a pairing matrix with D' == c*D for a unimodular scalar c (e.g. an onsite gap of uniform phase, or real even- or odd-parity bond pairing). Use moment_parity=:NONE.",
-        ),
-    )
+    moment_parity === :EVEN &&
+        !_even_parity_exact(op) &&
+        throw(
+            ArgumentError(
+                "superfluid_stiffness: moment_parity=:EVEN is exact only if the odd moments vanish identically; this requires a real h (or hole_convention=:intervalley) and a pairing matrix with D' == c*D for a unimodular scalar c (e.g. an onsite gap of uniform phase, or real even- or odd-parity bond pairing). Use moment_parity=:NONE.",
+            ),
+        )
 
     op_n = BdGOperator(
         op.h;
