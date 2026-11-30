@@ -534,6 +534,31 @@ end
     @test rg.Ds_over_pi ≈ 2 * r1.Ds_over_pi atol=1e-14
 end
 
+@testset "supplied probes must be unit norm" begin
+    opd = KPM.BdGOperator(hsq; mu = -0.7, U = 2.0, n = fill(0.4, 9), Delta = fill(0.45, 9))
+    gaussian = randn(Xoshiro(5), ComplexF64, 18, 4)   # E|ψ|² = NH, not 1
+    common = (; beta = 10.0, eta = 0.3, NC = 32, volume = 1.0, disp = dispsq)
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        opd,
+        possq,
+        qy;
+        common...,
+        psi_in = gaussian,
+    )
+    @test_throws ArgumentError KPM.diamagnetic_term(
+        opd,
+        possq;
+        beta = 10.0,
+        NC = 32,
+        volume = 1.0,
+        disp = dispsq,
+        psi_in = gaussian,
+    )
+    unit = gaussian ./ sqrt.(sum(abs2, gaussian; dims = 1))
+    r = KPM.superfluid_stiffness(opd, possq, qy; common..., psi_in = unit)
+    @test isfinite(r.Ds_over_pi)
+end
+
 @testset "stiffness blocking resolves through kpm_2d_blocking" begin
     opd = KPM.BdGOperator(
         hsq;

@@ -296,7 +296,9 @@ Compute the lattice diamagnetic contribution
 where `Dhat` is `nambu_diamagnetic` and the BdG Fermi level is zero. It enters
 the transverse electromagnetic kernel as `K_xx(q) = Dia - Pi(q)`. The
 Chebyshev moments are probe-averaged estimates of
-`Tr[Dhat T_m(H_scaled)] / (2N)`; the final `2N` factor restores the trace.
+`Tr[Dhat T_m(H_scaled)] / (2N)`; the final `2N` factor restores the trace,
+so supplied `psi_in` columns must have unit norm (checked to relative `1e-8`;
+an `ArgumentError` otherwise).
 There is no `a`-Jacobian because the spectral `1/a` cancels `dE = a dx`, as
 in `bdg_update`.
 
@@ -394,6 +396,7 @@ function diamagnetic_term(
             "diamagnetic_term: psi_in has size $(size(psi_in)); expected ($NH, $NR_int)",
         ),
     )
+    _check_unit_probes(psi_in, "diamagnetic_term")
 
     # The diamagnetic vertex is Hermitian, so its trace is real.
     Gamma = real.(kpm_1d_current(Hs, Dhat, NC_int, NR_int, NH; psi_in = psi_in))
@@ -404,6 +407,16 @@ function diamagnetic_term(
     C = cos.((0:(NC_int-1)) .* acos.(nodes'))
     Dia_raw = dot(gh .* Gamma, C * wf)
     return Float64(g_J * NH / volume * Dia_raw)
+end
+
+# The `2N` trace prefactor assumes unit-norm probe columns.
+function _check_unit_probes(psi_in, caller)
+    all(x -> abs(x - 1) <= 2e-8, sum(abs2, psi_in; dims = 1)) || throw(
+        ArgumentError(
+            "$caller: psi_in columns must have unit norm (to relative 1e-8); the 2N trace prefactor assumes Tr X ≈ (2N/NR) Σ_r <ψ_r|X|ψ_r>",
+        ),
+    )
+    return nothing
 end
 
 """
@@ -494,7 +507,10 @@ exactly this functional. Local gauge covariance of a nonlocal pair field and
 the charge-2e pairing response are out of scope.
 
 Both responses use `Jalpha = J(q)` and `Jbeta = J(-q)`, the same probes,
-`NC`, kernel, `Np`, `eta`, chemical potential, and Hartree field. Candidate
+`NC`, kernel, `Np`, `eta`, chemical potential, and Hartree field. Supplied
+`psi_in` columns must have unit norm (checked to relative `1e-8`; an
+`ArgumentError` otherwise), because the `2N` trace prefactor assumes it;
+identity columns give the exact trace. Candidate
 SC and normal scales are estimated separately, then both calculations use
 `a_common = max(a_SC, a_N)`. This gives the subtraction equal physical
 regularization because finite-`NC` Jackson broadening scales as `a/NC`.
@@ -649,6 +665,7 @@ function superfluid_stiffness(
             "superfluid_stiffness: psi_in has size $(size(psi_in)); expected ($NH, $NR_int)",
         ),
     )
+    _check_unit_probes(psi_in, "superfluid_stiffness")
 
     NC_int = Int(NC)
     stability_sc = chebyshev_stability_probe(Hs_sc, NH, NC_int)
