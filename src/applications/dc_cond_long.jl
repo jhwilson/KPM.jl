@@ -25,8 +25,8 @@ estimator of
 so the two agree to roundoff (`test/dc_long_test.jl`). Like `dc_cond_single`
 it is **not** in physical units; at T = 0 the Kubo–Greenwood conductivity in
 e²/h (d = 2, area `A`, degeneracy `g_J`) is
-`-2 g_J D/(A a (1 - x_F²)) · c`, which is what `transport_distribution`
-returns from the 2D moments.
+`-2 g_J D/(A a (1 - x_F²)) · real(c)`, which is what `transport_distribution`
+returns from the 2D moments with `edge_cutoff = 0`.
 
 Arguments: `H_norm = (H - b I)/a` is the rescaled Hamiltonian (see
 `normalizeH`) and must be Hermitian; a `Hermitian`/`Symmetric` wrapper is
@@ -79,10 +79,13 @@ function dc_long(
         throw(ArgumentError("dc_long: kernel must be a single function, not a vector."))
     check_hermitian(H, "dc_long")
     H_rescale_factor = KPM.dt_real(H_rescale_factor)
-    Ef_tilde = (KPM.dt_real(Ef) - b) / H_rescale_factor
+    # centre before narrowing: Float64(Ef) - b can lose a small offset from a large b
+    Ef_tilde = KPM.dt_real((Ef - b) / H_rescale_factor)
     abs(Ef_tilde) < 1 || throw(
         ArgumentError("dc_long: (Ef - b)/a = $Ef_tilde must lie inside (-1, 1)."),
     )
+    all(>=(2), NC_all) ||
+        throw(ArgumentError("dc_long: every entry of NC_all must be at least 2."))
     NC_sort_i = sortperm(NC_all, rev = true)
     NC_all = NC_all[NC_sort_i]
     NC_max = maximum(NC_all)

@@ -101,3 +101,47 @@ end
     @test_throws ArgumentError dcl(Hbad)
     @test_throws ArgumentError dcl(Hn; kernel = [KPM.JacksonKernel, KPM.JacksonKernel])
 end
+
+@testset "dc_long: general current, per-probe values, reused workspaces" begin
+    N = 24
+    H, _ = dc_long_chain(N; W = 0.8, rng = Xoshiro(11))
+    a = 3.0
+    Hn = H / a
+    # neither Hermitian nor anti-Hermitian, so J and J' are not interchangeable
+    rng = Xoshiro(12)
+    Jg = sprandn(rng, ComplexF64, N, N, 0.2)
+    @test norm(Jg + Jg') > 0.1 && norm(Jg - Jg') > 0.1
+    NC_all = [16, 24]
+    NR = 3
+    Ef = 0.4
+    psi = KPM.random_phase_vectors(Xoshiro(13), N, NR)
+    kw = (; Ef = Ef, psi_in = copy(psi))
+
+    c_avg = KPM.dc_long(Hn, Jg, a, NC_all, NR, N; kw...)
+    mu = KPM.kpm_2d(Hn, Jg, Jg, maximum(NC_all), NR, N; psi_in = copy(psi))
+    @test c_avg ≈ [KPM.dc_cond_single(mu, a, Ef; NC = NC) for NC in NC_all] rtol = 1e-10
+
+    # each output column is that probe's own estimate, not just right on average
+    c_each = KPM.dc_long(Hn, Jg, a, NC_all, NR, N; avg_NR = false, kw...)
+    for r = 1:NR
+        c_r = KPM.dc_long(Hn, Jg, a, NC_all, 1, N; Ef = Ef, psi_in = psi[:, r:r])
+        @test c_each[:, r] ≈ c_r rtol = 1e-12
+    end
+
+    # workspaces left dirty by a previous call do not leak into the result
+    ws = (
+        ψr = zeros(ComplexF64, N, 2NR, length(NC_all)),
+        ψ0 = zeros(ComplexF64, N, 2NR),
+        ψall_r = zeros(ComplexF64, N, 2NR, 2),
+    )
+    c1 = KPM.dc_long(Hn, Jg, a, NC_all, NR, N; ws..., kw...)
+    c2 = KPM.dc_long(Hn, Jg, a, NC_all, NR, N; ws..., kw...)
+    @test c1 ≈ c_avg rtol = 1e-12
+    @test c2 ≈ c_avg rtol = 1e-12
+
+    @test_throws ArgumentError KPM.dc_long(Hn, Jg, a, [1, 16], NR, N; kw...)
+    # a small offset from a large centre survives the conversion to Float64
+    bbig = big"18014398509481984.0"
+    c_big = KPM.dc_long(Hn, Jg, a, [16], NR, N; Ef = bbig + big"0.75", b = bbig, psi_in = copy(psi))
+    @test c_big ≈ KPM.dc_long(Hn, Jg, a, [16], NR, N; Ef = 0.75, psi_in = copy(psi)) rtol = 1e-12
+end
