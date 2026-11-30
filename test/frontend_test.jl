@@ -491,3 +491,25 @@ end
         psi_in_r = psi_r[:, 1:2],
     )
 end
+
+@testset "typed constructors validate the rescaling" begin
+    mu1 = [1.0, 0.0]
+    mu2 = zeros(ComplexF64, 2, 2)
+    muc = zeros(ComplexF64, 2)
+    constructors = (
+        (a, b) -> KPM.RescaledHamiltonian(h.H, a, b),
+        (a, b) -> KPM.DosMoments(mu1, a, b, NH, 1),
+        (a, b) -> KPM.ConductivityMoments(mu2, a, b, NH, 1),
+        (a, b) -> KPM.CurrentMoments(muc, a, b, NH, 1),
+        (a, b) -> KPM.GreenMoments(mu2, a, b, NH),
+    )
+    for make in constructors
+        @test make(2, 1).a === 2.0
+        for (a, b) in ((0.0, 0.0), (-1.0, 0.0), (NaN, 0.0), (Inf, 0.0), (1.0, NaN), (1.0, Inf))
+            @test_throws ArgumentError make(a, b)
+        end
+    end
+    @test_throws ArgumentError KPM.CurrentMoments(muc, 1.0, 0.0, 0, 1)
+    @test_throws ArgumentError KPM.CurrentMoments(muc, 1.0, 0.0, NH, 0)
+    @test_throws ArgumentError KPM.rescale(H; fixed_a = -3)
+end

@@ -6,12 +6,25 @@
 
 A Hamiltonian rescaled as `H = (H_original - b I) / a`, with spectrum inside
 `(-1, 1)`. `a` and `b` are in the physical energy units of the original
-Hamiltonian.
+Hamiltonian; `a` must be finite and positive and `b` finite.
 """
 struct RescaledHamiltonian{TH}
     H::TH
     a::Float64
     b::Float64
+    function RescaledHamiltonian(H::TH, a, b) where {TH}
+        af, bf = _checked_scale("RescaledHamiltonian", a, b)
+        new{TH}(H, af, bf)
+    end
+end
+
+function _checked_scale(name, a, b)
+    af = Float64(a)
+    bf = Float64(b)
+    (isfinite(af) && af > 0) ||
+        throw(ArgumentError("$name: a must be finite and positive (got a=$a)"))
+    isfinite(bf) || throw(ArgumentError("$name: b must be finite (got b=$b)"))
+    return af, bf
 end
 
 """
@@ -39,7 +52,7 @@ struct DosMoments{V<:AbstractVector{<:Real}} <: AbstractMoments
         NH > 0 && NR > 0 || throw(
             ArgumentError("DosMoments: NH and NR must be positive (got NH=$NH, NR=$NR)"),
         )
-        new{V}(mu, a, b, NH, NR)
+        new{V}(mu, _checked_scale("DosMoments", a, b)..., NH, NR)
     end
 end
 
@@ -67,7 +80,7 @@ struct ConductivityMoments{M<:AbstractMatrix{<:Complex}} <: AbstractMoments
                 "ConductivityMoments: NH and NR must be positive (got NH=$NH, NR=$NR)",
             ),
         )
-        new{M}(mu, a, b, NH, NR)
+        new{M}(mu, _checked_scale("ConductivityMoments", a, b)..., NH, NR)
     end
 end
 
@@ -84,6 +97,14 @@ struct CurrentMoments{T} <: AbstractMoments
     b::Float64
     NH::Int
     NR::Int
+    function CurrentMoments(mu::Vector{T}, a, b, NH, NR) where {T}
+        NH > 0 && NR > 0 || throw(
+            ArgumentError(
+                "CurrentMoments: NH and NR must be positive (got NH=$NH, NR=$NR)",
+            ),
+        )
+        new{T}(mu, _checked_scale("CurrentMoments", a, b)..., NH, NR)
+    end
 end
 
 """
@@ -108,10 +129,7 @@ struct GreenMoments{M<:AbstractMatrix{<:Complex}} <: AbstractMoments
                 "GreenMoments: mu must contain at least one moment (got size $(size(mu)))",
             ),
         )
-        (isfinite(a) && a > 0) ||
-            throw(ArgumentError("GreenMoments: a must be finite and positive (got a=$a)"))
-        isfinite(b) || throw(ArgumentError("GreenMoments: b must be finite (got b=$b)"))
-        new{M}(mu, a, b, NH)
+        new{M}(mu, _checked_scale("GreenMoments", a, b)..., NH)
     end
 end
 
@@ -146,18 +164,16 @@ Base.show(io::IO, m::GreenMoments) = print(
 Rescale Hermitian `H` for Chebyshev expansion and retain its physical-energy
 provenance. With `center=true`, use `(H - b I) / a`; otherwise `b = 0`.
 """
-function rescale(H; center::Bool = false, eps::Float64 = 0.1, fixed_a::Number = 0.0)
+function rescale(H; center::Bool = false, eps::Float64 = 0.1, fixed_a::Real = 0.0)
+    fixed_a >= 0 ||
+        throw(ArgumentError("rescale: fixed_a must be nonnegative (got $fixed_a)"))
     if center
         a, b, H_norm = normalizeH(H; eps = eps, fixed_a = fixed_a, center = true)
     else
         a, H_norm = normalizeH(H; eps = eps, fixed_a = fixed_a)
         b = 0.0
     end
-    af = Float64(a)
-    bf = Float64(b)
-    (isfinite(af) && isfinite(bf)) ||
-        throw(ArgumentError("rescale: a and b must be finite as Float64 (got a=$a, b=$b)"))
-    return RescaledHamiltonian(H_norm, af, bf)
+    return RescaledHamiltonian(H_norm, a, b)
 end
 
 """
