@@ -534,6 +534,28 @@ end
     @test rg.Ds_over_pi ≈ 2 * r1.Ds_over_pi atol=1e-14
 end
 
+@testset "superfluid_stiffness validates reconstruction inputs up front" begin
+    opd = KPM.BdGOperator(hsq; mu = -0.7, U = 2.0, n = fill(0.4, 9), Delta = fill(0.45, 9))
+    common = (; beta = 10.0, eta = 0.3, NC = 32, volume = 1.0, disp = dispsq)
+    # The malformed psi_in is rejected before any moment run; seeing the
+    # reconstruction message instead proves that validation comes first.
+    bad_psi = zeros(ComplexF64, 3, 1)
+    for (bad, msg) in (
+        ((; eta = -0.1), "eta must be nonnegative"),
+        ((; eta = 0.0, omega = 0.2), "eta=0 requires omega=0 and finite beta"),
+        ((; volume = 0.0), "volume must be positive"),
+        ((; beta = -1.0), "beta must be positive"),
+    )
+        err = try
+            KPM.superfluid_stiffness(opd, possq, qy; common..., psi_in = bad_psi, bad...)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin(msg, err.msg)
+    end
+end
+
 @testset "supplied probes must be unit norm" begin
     opd = KPM.BdGOperator(hsq; mu = -0.7, U = 2.0, n = fill(0.4, 9), Delta = fill(0.45, 9))
     gaussian = randn(Xoshiro(5), ComplexF64, 18, 4)   # E|ψ|² = NH, not 1

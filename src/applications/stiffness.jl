@@ -601,6 +601,21 @@ function superfluid_stiffness(
             "superfluid_stiffness: rescale_eps must satisfy 0 < rescale_eps < 2 (got $rescale_eps)",
         ),
     )
+    # Mirror two_energy_response's checks so bad input fails before any moments.
+    beta > 0 ||
+        throw(ArgumentError("superfluid_stiffness: beta must be positive (got $beta)"))
+    eta >= 0 ||
+        throw(ArgumentError("superfluid_stiffness: eta must be nonnegative (got $eta)"))
+    isfinite(omega) ||
+        throw(ArgumentError("superfluid_stiffness: omega must be finite (got $omega)"))
+    eta == 0 &&
+        !(omega == 0 && isfinite(beta)) &&
+        throw(ArgumentError("eta=0 requires omega=0 and finite beta"))
+    volume > 0 ||
+        throw(ArgumentError("superfluid_stiffness: volume must be positive (got $volume)"))
+    NC >= 2 || throw(ArgumentError("superfluid_stiffness: NC must be at least 2 (got $NC)"))
+    Np > 0 || throw(ArgumentError("superfluid_stiffness: Np must be positive (got $Np)"))
+    NR > 0 || throw(ArgumentError("superfluid_stiffness: NR must be positive (got $NR)"))
     moment_parity in (:NONE, :EVEN) || throw(
         ArgumentError(
             "superfluid_stiffness: moment_parity must be :NONE or :EVEN (got $moment_parity)",
