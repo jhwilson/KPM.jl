@@ -34,6 +34,10 @@ end
     include("cond_test.jl")
 end
 
+@testset "longitudinal DC fast path (applications/dc_cond_long.jl)" begin
+    include("dc_long_test.jl")
+end
+
 @testset "kpm_2d blocking (moment.jl)" begin
     include("kpm2d_blocking_test.jl")
 end
