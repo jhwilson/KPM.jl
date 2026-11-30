@@ -106,6 +106,8 @@ Lorentzian broadening).
 The older `dc_cond0` / `dc_cond_single` return bare Chebyshev Fermi-surface
 sums, proportional to the longitudinal Kubo–Greenwood conductivity but not
 in physical units; prefer `kubo_bastin_cond` for quantitative work.
+`dc_long` evaluates the same sum as `dc_cond_single` for several truncation
+orders in one Chebyshev recurrence, without forming the moment matrix.
 `d_dc_cond` returns the Kubo–Bastin integrand dσ(E), related to the physical
 conductivity by σ = -(2e²/h)·(D/(A·a))·∫dE f(E) dσ(E).
 
@@ -123,6 +125,7 @@ its docstring for the physical conversion and Ω=0 regularization.
 
 ```@docs; canonical=false
 kubo_bastin_cond
+dc_long
 ```
 
 ### Thermoelectric (Seebeck) response
