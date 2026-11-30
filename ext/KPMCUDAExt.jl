@@ -149,60 +149,7 @@ function KPM.copy_moment_accumulator!(target::Union{Array,SubArray}, source::CuA
     return nothing
 end
 
-function KPM.broadcast_dot_1d_1d!(
-    target::Union{Array,SubArray},
-    Vl_arr::Array{<:CuArray},
-    Vr_arr::Array{<:CuArray};
-    alpha::Number = 1.0,
-    beta = 0.0,
-)
-    target .= dot.(Vl_arr, Vr_arr)
-    target .*= alpha
-    target .+= KPM.maybe_to_host(beta)
-    return nothing
-end
-
-function KPM.broadcast_dot_reduce_avg_2d_1d!(
-    target::Union{Array,SubArray},
-    Vls::Array{T,1} where {T<:CuArray{Ts,2} where Ts},
-    Vr::CuArray{T,2} where {T},
-    NR::Int64,
-    NCcols::Int64;
-    NC0::Int64 = 1,
-    NCstep::Int64 = 1,
-)
-    target[NC0:NCstep:NCcols] .= dot.(Vls[NC0:NCstep:NCcols], (Vr,))
-    target ./= NR
-    return nothing
-end
-
 # --- Chebyshev polynomial evaluation (DoS reconstruction) -------------------
-
-function KPM.chebyshevT_xn(
-    x_grid::CuArray{T,1} where {T<:KPM.dt_num},
-    n_grid::CuArray{Int64,1},
-)
-    Nx = length(x_grid)
-    Nn = length(n_grid)
-    T_xn = CUDA.zeros(KPM.dt_real, Nx, Nn)
-    (Nx == 0 || Nn == 0) && return T_xn
-    blocks = (min(cld(Nx, 16), 1024), min(cld(Nn, 16), 1024))
-    @cuda threads=(16, 16) blocks=blocks chebyshevT_xn_cuda!(x_grid, n_grid, T_xn, Nx, Nn)
-    return T_xn
-end
-
-function chebyshevT_xn_cuda!(x_grid, n_grid, T_xn, Nx, Nn)
-    index0_m = (blockIdx().x - 1) * blockDim().x + threadIdx().x
-    index0_n = (blockIdx().y - 1) * blockDim().y + threadIdx().y
-    stride_m = blockDim().x * gridDim().x
-    stride_n = blockDim().y * gridDim().y
-    for nx = index0_m:stride_m:Nx
-        for nn = index0_n:stride_n:Nn
-            @inbounds T_xn[nx, nn] = cos(n_grid[nn] * acos(x_grid[nx]))
-        end
-    end
-    return nothing
-end
 
 function KPM.chebyshev_lin_trans(x_grid::CuArray, n_grid::CuArray, mu_tilde::CuArray)
     Nx = length(x_grid)
@@ -231,39 +178,6 @@ function chebyshev_lin_trans_cuda!(x_grid, n_grid, mu_tilde, Nx, Nn, y)
             acc += cos(n_grid[nn] * acos(x_grid[nx])) * mu_tilde[nn]
         end
         y[nx] = acc
-    end
-    return nothing
-end
-
-# --- conductivity helpers ---------------------------------------------------
-
-# Γnm of Garcia et al., PRL 114, 116602 — device-side scalar version.
-function _gamma_nm(n, m, ε)
-    Tn = cos(n * acos(ε))
-    Tm = cos(m * acos(ε))
-    return (ε - im * m * sqrt(1 - ε^2)) * exp(im * m * acos(ε)) * Tn +
-           (ε + im * n * sqrt(1 - ε^2)) * exp(-im * n * acos(ε)) * Tm
-end
-
-# NOTE: ε is restricted to Float64, so d_dc_cond with dE_order >= 1 (which
-# feeds ForwardDiff duals through this function) is not supported on GPU;
-# compute derivative spectra on the CPU.
-function KPM.Γnmμnmαβ(μtilde::CuArray, ε::Float64, NC::Int64)
-    temp_result = copy(μtilde)
-    blocks = (min(cld(NC, 16), 1024), min(cld(NC, 16), 1024))
-    @cuda threads=(16, 16) blocks=blocks gamma_nm_mu_nm_ab_kernel!(ε, NC, temp_result)
-    return sum(temp_result)
-end
-
-function gamma_nm_mu_nm_ab_kernel!(ε, NC, temp_result)
-    index0_m = (blockIdx().x - 1) * blockDim().x + threadIdx().x
-    index0_n = (blockIdx().y - 1) * blockDim().y + threadIdx().y
-    stride_m = blockDim().x * gridDim().x
-    stride_n = blockDim().y * gridDim().y
-    for m = index0_m:stride_m:NC
-        for n = index0_n:stride_n:NC
-            @inbounds temp_result[m, n] *= _gamma_nm(m-1, n-1, ε)
-        end
     end
     return nothing
 end

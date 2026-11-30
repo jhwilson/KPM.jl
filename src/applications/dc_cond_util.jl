@@ -30,18 +30,3 @@ function Γnmμnmαβ(μtilde::Array, ε, NC)
     # Σ_{nm} [c_n w_m + w_n c_m] μ̃_{nm}   (plain sums: transpose, no conjugation)
     return transpose(c) * (μtilde * w_m) + transpose(w_n) * (μtilde * c)
 end
-
-"""
-`Lambda_nm` is integral of f(Ef)/(1-Ef^2)^2 * Γnm(Ef). Notice that all Ef is scaled to -1 to 1.
-
-δ is the amount around ±1 to avoid.
-"""
-function Lambda_nm(n, m, E_f; δ = 1e-2, beta = Inf, grid_N = 100000)
-    ff = fermiFunctions(E_f, beta)
-
-    f(x) = ff(x) / (1 - x^2)^(3/2) * Γnm(n, m, x)
-
-    x, w = gausschebyshevt(grid_N)
-    idx = abs.(x) .< 1-δ
-    return dot(w[idx], f.(x[idx]))
-end

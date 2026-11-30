@@ -178,23 +178,30 @@ The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
     `:NONE` keeps all μmn; `:ODD` keeps only μmn with `mod(m+n, 2)==1` and
     `:EVEN` only `mod(m+n, 2)==0`, zeroing the rest. The blocked GEMM computes
     every entry regardless, so parity costs nothing and saves nothing in time;
-    `moment_parity=:EVEN` on a particle-hole symmetric model removes the
-    stochastic noise in the entries that vanish by symmetry.
+    when the exact-trace odd entries vanish, `moment_parity=:EVEN` removes
+    their stochastic noise without biasing the estimator (a fixed probe
+    realization's estimate does change). A sufficient condition is a *unitary*
+    operator anticommuting with `H` and mapping `Jα`, `Jβ` to the same `±`
+    multiple of themselves; an antiunitary particle-hole symmetry does not by
+    itself make the odd entries vanish.
 
 **working spaces KWARGS**: The following keyword args are simply providing working
 place arrays to avoid repetitive allocation and GC. They are automatically
 created if not set. However, when using `KPM_2D!` for many times, it
 is beneficial to reuse those arrays.  CONVENTION: args with `ψ` are all
-working space arr.
+working space arr. The defaults are allocated as `dt_cplx` (`ComplexF64`)
+arrays on the active device. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
+(from [`kpm_2d_blocking`](@ref), or read off the supplied `ψall_l`,
+`JTnHJψr`, or `μblock`).
 
-  - `ψ0r=maybe_on_device_zeros(NH, NR)`
-  - `Jψ0r=maybe_on_device_zeros(NH, NR)`
-  - `JTnHJψr=maybe_on_device_zeros(NH, NR, right_block)`
-  - `ψall_r=maybe_on_device_zeros(NH, NR, 3)`
-  - `ψ0l=maybe_on_device_zeros(NH, NR)`
-  - `ψall_l=maybe_on_device_zeros(NH, NR, arr_size)`
-  - `ψw=maybe_on_device_zeros(NH, NR)`
-  - `μblock=maybe_on_device_zeros(right_block, arr_size)`
+  - `ψ0r=maybe_on_device_zeros(dt_cplx, NH, NR)`
+  - `Jψ0r=maybe_on_device_zeros(dt_cplx, NH, NR)`
+  - `JTnHJψr=maybe_on_device_zeros(dt_cplx, NH, NR, K_right)`
+  - `ψall_r=maybe_on_device_zeros(dt_cplx, NH, NR, 3)`
+  - `ψ0l=maybe_on_device_zeros(dt_cplx, NH, NR)`
+  - `ψall_l=maybe_on_device_zeros(dt_cplx, NH, NR, K_left)`
+  - `ψw=maybe_on_device_zeros(dt_cplx, NH, NR)`
+  - `μblock=maybe_on_device_zeros(dt_cplx, K_right, K_left)` (may be larger)
 """
 function kpm_2d! end
 

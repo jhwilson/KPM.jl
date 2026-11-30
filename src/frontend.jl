@@ -1,18 +1,33 @@
-# Typed KPM front end. Typed wrappers for cpge, dc_long, and ldos_mu remain
-# follow-up work (cpge takes rescaled-unit energies; dc_long takes H_norm with
-# physical Ef, a, b; ldos_mu takes no energy).
+# Typed KPM front end: moment value types carry the rescaling (a, b) and trace
+# metadata so reconstruction never threads them by hand. cpge, dc_long, and
+# optical_cond1/2 have no typed wrapper yet (cpge and optical_cond1/2 take
+# rescaled-unit energies; dc_long takes H_norm with physical Ef, a, b).
 
 """
     RescaledHamiltonian(H, a, b)
 
 A Hamiltonian rescaled as `H = (H_original - b I) / a`, with spectrum inside
 `(-1, 1)`. `a` and `b` are in the physical energy units of the original
-Hamiltonian.
+Hamiltonian; `a` must be finite and positive and `b` finite.
 """
 struct RescaledHamiltonian{TH}
     H::TH
     a::Float64
     b::Float64
+    function RescaledHamiltonian{TH}(H, a, b) where {TH}
+        af, bf = _checked_scale("RescaledHamiltonian", a, b)
+        new{TH}(H, af, bf)
+    end
+end
+RescaledHamiltonian(H::TH, a, b) where {TH} = RescaledHamiltonian{TH}(H, a, b)
+
+function _checked_scale(name, a, b)
+    af = Float64(a)
+    bf = Float64(b)
+    (isfinite(af) && af > 0) ||
+        throw(ArgumentError("$name: a must be finite and positive (got a=$a)"))
+    isfinite(bf) || throw(ArgumentError("$name: b must be finite (got b=$b)"))
+    return af, bf
 end
 
 """
@@ -40,7 +55,7 @@ struct DosMoments{V<:AbstractVector{<:Real}} <: AbstractMoments
         NH > 0 && NR > 0 || throw(
             ArgumentError("DosMoments: NH and NR must be positive (got NH=$NH, NR=$NR)"),
         )
-        new{V}(mu, a, b, NH, NR)
+        new{V}(mu, _checked_scale("DosMoments", a, b)..., NH, NR)
     end
 end
 
@@ -68,7 +83,7 @@ struct ConductivityMoments{M<:AbstractMatrix{<:Complex}} <: AbstractMoments
                 "ConductivityMoments: NH and NR must be positive (got NH=$NH, NR=$NR)",
             ),
         )
-        new{M}(mu, a, b, NH, NR)
+        new{M}(mu, _checked_scale("ConductivityMoments", a, b)..., NH, NR)
     end
 end
 
@@ -85,7 +100,17 @@ struct CurrentMoments{T} <: AbstractMoments
     b::Float64
     NH::Int
     NR::Int
+    function CurrentMoments{T}(mu, a, b, NH, NR) where {T}
+        NH > 0 && NR > 0 || throw(
+            ArgumentError(
+                "CurrentMoments: NH and NR must be positive (got NH=$NH, NR=$NR)",
+            ),
+        )
+        new{T}(mu, _checked_scale("CurrentMoments", a, b)..., NH, NR)
+    end
 end
+CurrentMoments(mu::Vector{T}, a, b, NH, NR) where {T} =
+    CurrentMoments{T}(mu, a, b, NH, NR)
 
 """
     GreenMoments(mu, a, b, NH)
@@ -109,10 +134,7 @@ struct GreenMoments{M<:AbstractMatrix{<:Complex}} <: AbstractMoments
                 "GreenMoments: mu must contain at least one moment (got size $(size(mu)))",
             ),
         )
-        (isfinite(a) && a > 0) ||
-            throw(ArgumentError("GreenMoments: a must be finite and positive (got a=$a)"))
-        isfinite(b) || throw(ArgumentError("GreenMoments: b must be finite (got b=$b)"))
-        new{M}(mu, a, b, NH)
+        new{M}(mu, _checked_scale("GreenMoments", a, b)..., NH)
     end
 end
 
@@ -142,23 +164,40 @@ Base.show(io::IO, m::GreenMoments) = print(
 )
 
 """
-    rescale(H; center=false, eps=0.1, fixed_a=0.0)
+    rescale(H; center=false, eps=0.1, fixed_a=0.0, fixed_b=0.0)
 
 Rescale Hermitian `H` for Chebyshev expansion and retain its physical-energy
-provenance. With `center=true`, use `(H - b I) / a`; otherwise `b = 0`.
+provenance as `RescaledHamiltonian((H - b I) / a, a, b)`. By default `a` is
+estimated from the largest eigenvalue magnitude, with safety margin `eps`, and
+`b = 0`; with `center=true` both spectral edges are estimated and `b` is
+their midpoint (see `normalizeH`).
+
+A positive `fixed_a` skips the spectral estimate and uses `a = fixed_a`,
+`b = fixed_b`, for example to keep one `(a, b)` across disorder realizations
+or boundary twists. `fixed_b` requires `fixed_a`, and neither combines with
+`center=true`. With a fixed scale the caller is responsible for the spectrum
+of `(H - fixed_b I) / fixed_a` lying inside `(-1, 1)`.
 """
-function rescale(H; center::Bool = false, eps::Float64 = 0.1, fixed_a::Number = 0.0)
+function rescale(
+    H;
+    center::Bool = false,
+    eps::Float64 = 0.1,
+    fixed_a::Real = 0.0,
+    fixed_b::Real = 0.0,
+)
+    fixed_a >= 0 ||
+        throw(ArgumentError("rescale: fixed_a must be nonnegative (got $fixed_a)"))
+    iszero(fixed_b) ||
+        !iszero(fixed_a) ||
+        throw(ArgumentError("rescale: fixed_b requires a nonzero fixed_a"))
     if center
         a, b, H_norm = normalizeH(H; eps = eps, fixed_a = fixed_a, center = true)
     else
-        a, H_norm = normalizeH(H; eps = eps, fixed_a = fixed_a)
-        b = 0.0
+        H_shifted = iszero(fixed_b) ? H : H - fixed_b * I
+        a, H_norm = normalizeH(H_shifted; eps = eps, fixed_a = fixed_a)
+        b = fixed_b
     end
-    af = Float64(a)
-    bf = Float64(b)
-    (isfinite(af) && isfinite(bf)) ||
-        throw(ArgumentError("rescale: a and b must be finite as Float64 (got a=$a, b=$b)"))
-    return RescaledHamiltonian(H_norm, af, bf)
+    return RescaledHamiltonian(H_norm, a, b)
 end
 
 """
@@ -260,13 +299,18 @@ function dos_moments(
 end
 
 """
-    cond_moments(h, Jα, Jβ; NC=256, NR=8, rng=nothing, psi_in=nothing, kwargs...)
+    cond_moments(h, Jα, Jβ; NC=256, NR=8, rng=nothing, psi_in=nothing,
+                 psi_in_l=nothing, psi_in_r=nothing, kwargs...)
 
 Compute conductivity moments for `h` and current operators `Jα`, `Jβ`.
 Random probes use `random_phase_vectors`, so equal fresh RNG states reproduce
-equal moments. Current operators follow the bond convention
-`(J_α)_ij = H_ij (r_i - r_j)_α` built from the original unrescaled `H`;
-building them from `H_norm` divides results by `a²`.
+equal moments. With `psi_in` (identical bra and ket probes) or the pair
+`psi_in_l`, `psi_in_r` (independent bra/ket blocks, column `i` of one paired
+with column `i` of the other), the probes are used as supplied and determine
+`NR`; at most one of `rng`, `psi_in`, and the pair may be given. Current
+operators follow the bond convention `(J_α)_ij = H_ij (r_i - r_j)_α` built
+from the original unrescaled `H`; building them from `H_norm` divides results
+by `a²`.
 """
 function cond_moments(
     h::RescaledHamiltonian,
@@ -276,14 +320,19 @@ function cond_moments(
     NR::Integer = 8,
     rng = nothing,
     psi_in = nothing,
+    psi_in_l = nothing,
+    psi_in_r = nothing,
     arr_size = :auto,
     right_block = :auto,
     workspace_bytes = :auto,
     kwargs...,
 )
-    rng !== nothing &&
-        psi_in !== nothing &&
-        throw(ArgumentError("pass either rng or psi_in, not both"))
+    (psi_in_l === nothing) == (psi_in_r === nothing) ||
+        throw(ArgumentError("pass both psi_in_l and psi_in_r, or neither"))
+    pair = psi_in_l !== nothing
+    count(!isnothing, (rng, psi_in)) + pair <= 1 || throw(
+        ArgumentError("pass at most one of rng, psi_in, or the pair psi_in_l/psi_in_r"),
+    )
 
     NH = size(h.H, 1)
     NC_int = Int(NC)
@@ -292,11 +341,37 @@ function cond_moments(
         size(psi_in, 1) == NH ||
             throw(ArgumentError("psi_in has $(size(psi_in, 1)) rows; expected $NH"))
         NR_int = size(psi_in, 2)
+    elseif pair
+        for (name, psi) in (("psi_in_l", psi_in_l), ("psi_in_r", psi_in_r))
+            size(psi, 1) == NH ||
+                throw(ArgumentError("$name has $(size(psi, 1)) rows; expected $NH"))
+        end
+        size(psi_in_l, 2) == size(psi_in_r, 2) || throw(
+            ArgumentError(
+                "psi_in_l and psi_in_r must have the same number of columns (got $(size(psi_in_l, 2)) and $(size(psi_in_r, 2)))",
+            ),
+        )
+        NR_int = size(psi_in_l, 2)
     elseif rng !== nothing
         psi_in = random_phase_vectors(rng, NH, NR_int)
     end
 
-    mu = if psi_in === nothing
+    mu = if pair
+        kpm_2d(
+            h.H,
+            Jα,
+            Jβ,
+            NC_int,
+            NR_int,
+            NH;
+            psi_in_l = psi_in_l,
+            psi_in_r = psi_in_r,
+            arr_size = arr_size,
+            right_block = right_block,
+            workspace_bytes = workspace_bytes,
+            kwargs...,
+        )
+    elseif psi_in === nothing
         kpm_2d(
             h.H,
             Jα,
@@ -328,13 +403,16 @@ function cond_moments(
 end
 
 """
-    current_moments(h, J, NC, NR; rng=nothing, kwargs...)
+    current_moments(h, J, NC, NR; rng=nothing, psi_in=nothing, kwargs...)
 
 Compute one-dimensional current moments for the rescaled Hamiltonian in `h`.
 With `rng`, probes follow [`random_phase_vectors`](@ref), so equal fresh RNG
-states reproduce equal moments. `J` is user data and must be built from the
-original, unrescaled Hamiltonian; building it from `h.H` changes its physical
-normalization. Extra keywords are forwarded to [`kpm_1d_current`](@ref).
+states reproduce equal moments. With `psi_in`, its columns are used as
+supplied and `NR` must equal their number (with either `NR_parallel`
+setting; a wider block is rejected, not truncated). `NC` must be at least 2. `J` is
+user data and must be built from the original, unrescaled Hamiltonian;
+building it from `h.H` changes its physical normalization. Extra keywords are
+forwarded to [`kpm_1d_current`](@ref).
 """
 function current_moments(
     h::RescaledHamiltonian,
@@ -342,16 +420,31 @@ function current_moments(
     NC::Integer,
     NR::Integer;
     rng = nothing,
+    psi_in = nothing,
     kwargs...,
 )
+    rng !== nothing &&
+        psi_in !== nothing &&
+        throw(ArgumentError("pass either rng or psi_in, not both"))
+    NC >= 2 || throw(ArgumentError("NC must be at least 2 (got $NC)"))
+
     NH = size(h.H, 1)
     NC_int = Int(NC)
     NR_int = Int(NR)
-    mu = if rng === nothing
+    if psi_in !== nothing
+        size(psi_in, 1) == NH ||
+            throw(ArgumentError("psi_in has $(size(psi_in, 1)) rows; expected $NH"))
+        size(psi_in, 2) == NR_int || throw(
+            ArgumentError("NR=$NR disagrees with the $(size(psi_in, 2)) columns of psi_in"),
+        )
+    elseif rng !== nothing
+        psi_in = random_phase_vectors(rng, NH, NR_int)
+    end
+
+    mu = if psi_in === nothing
         kpm_1d_current(h.H, J, NC_int, NR_int, NH; kwargs...)
     else
-        psi = random_phase_vectors(rng, NH, NR_int)
-        kpm_1d_current(h.H, J, NC_int, NR_int, NH; psi_in = psi, kwargs...)
+        kpm_1d_current(h.H, J, NC_int, NR_int, NH; psi_in = psi_in, kwargs...)
     end
     return CurrentMoments(mu, h.a, h.b, NH, NR_int)
 end
@@ -359,6 +452,12 @@ end
 function _check_optical_metadata(m2::ConductivityMoments, m1::CurrentMoments)
     (m1.a, m1.b, m1.NH) == (m2.a, m2.b, m2.NH) || throw(
         ArgumentError("current and conductivity moments must share a, b, and NH"),
+    )
+    # the diamagnetic term uses the first NC current moments
+    nc(m1) >= nc(m2) || throw(
+        ArgumentError(
+            "current moments have NC=$(nc(m1)); the conductivity moments need at least $(nc(m2))",
+        ),
     )
     return nothing
 end

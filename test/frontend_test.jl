@@ -416,3 +416,165 @@ end
     diagonal_neg = maximum(raw[i, i].neg_weight for i = 1:2)
     @test skew_result.neg_weight ≈ diagonal_neg rtol=1e-12
 end
+
+@testset "current_moments probe contract" begin
+    psi = KPM.random_phase_vectors(Xoshiro(51), NH, NR)
+    m = KPM.current_moments(h, Jx, 16, NR; psi_in = copy(psi))
+    @test m.NR == NR
+    @test delegates_exactly(m.mu, KPM.kpm_1d_current(h.H, Jx, 16, NR, NH; psi_in = copy(psi)))
+    m_rng = KPM.current_moments(h, Jx, 16, NR; rng = Xoshiro(51))
+    @test delegates_exactly(m_rng.mu, m.mu)
+
+    @test_throws ArgumentError KPM.current_moments(
+        h,
+        Jx,
+        16,
+        NR;
+        rng = Xoshiro(1),
+        psi_in = copy(psi),
+    )
+    @test_throws ArgumentError KPM.current_moments(h, Jx, 16, NR + 1; psi_in = copy(psi))
+    @test_throws ArgumentError KPM.current_moments(
+        h,
+        Jx,
+        16,
+        NR;
+        psi_in = zeros(ComplexF64, NH - 1, NR),
+    )
+    @test_throws ArgumentError KPM.current_moments(h, Jx, 1, NR; rng = Xoshiro(1))
+end
+
+@testset "cond_moments bra/ket probe pair" begin
+    psi_l = KPM.random_phase_vectors(Xoshiro(61), NH, 3)
+    psi_r = KPM.random_phase_vectors(Xoshiro(62), NH, 3)
+    m = KPM.cond_moments(h, Jx, Jy; NC = 16, psi_in_l = copy(psi_l), psi_in_r = copy(psi_r))
+    @test m.NR == 3
+    @test delegates_exactly(
+        m.mu,
+        KPM.kpm_2d(h.H, Jx, Jy, 16, 3, NH; psi_in_l = copy(psi_l), psi_in_r = copy(psi_r)),
+    )
+
+    @test_throws ArgumentError KPM.cond_moments(h, Jx, Jy; NC = 16, psi_in_l = psi_l)
+    @test_throws ArgumentError KPM.cond_moments(h, Jx, Jy; NC = 16, psi_in_r = psi_r)
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        psi_in = psi_l,
+        psi_in_l = psi_l,
+        psi_in_r = psi_r,
+    )
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        rng = Xoshiro(1),
+        psi_in_l = psi_l,
+        psi_in_r = psi_r,
+    )
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        psi_in_l = psi_l,
+        psi_in_r = zeros(ComplexF64, NH - 1, 3),
+    )
+    @test_throws ArgumentError KPM.cond_moments(
+        h,
+        Jx,
+        Jy;
+        NC = 16,
+        psi_in_l = psi_l,
+        psi_in_r = psi_r[:, 1:2],
+    )
+end
+
+@testset "typed constructors validate the rescaling" begin
+    mu1 = [1.0, 0.0]
+    mu2 = zeros(ComplexF64, 2, 2)
+    muc = zeros(ComplexF64, 2)
+    constructors = (
+        (a, b) -> KPM.RescaledHamiltonian(h.H, a, b),
+        (a, b) -> KPM.DosMoments(mu1, a, b, NH, 1),
+        (a, b) -> KPM.ConductivityMoments(mu2, a, b, NH, 1),
+        (a, b) -> KPM.CurrentMoments(muc, a, b, NH, 1),
+        (a, b) -> KPM.GreenMoments(mu2, a, b, NH),
+    )
+    for make in constructors
+        @test make(2, 1).a === 2.0
+        for (a, b) in ((0.0, 0.0), (-1.0, 0.0), (NaN, 0.0), (Inf, 0.0), (1.0, NaN), (1.0, Inf))
+            @test_throws ArgumentError make(a, b)
+        end
+    end
+    @test_throws ArgumentError KPM.CurrentMoments(muc, 1.0, 0.0, 0, 1)
+    @test_throws ArgumentError KPM.CurrentMoments(muc, 1.0, 0.0, NH, 0)
+    @test_throws ArgumentError KPM.rescale(H; fixed_a = -3)
+end
+
+@testset "rescale with fixed scale and centre" begin
+    # asymmetric spectrum in roughly [-0.5, 3.1]: an onsite ramp plus hopping
+    N_asym = 40
+    lambda = collect(range(0.6, 2.5; length = N_asym)) .^ 2 ./ 2.5
+    H_asym = spdiagm(-1 => fill(0.3, N_asym - 1), 0 => lambda, 1 => fill(0.3, N_asym - 1))
+    a_fix, b_fix = 2.0, 1.3
+    hf = KPM.rescale(H_asym; fixed_a = a_fix, fixed_b = b_fix)
+    @test hf.a === a_fix
+    @test hf.b === b_fix
+    @test Matrix(hf.H) ≈ (Matrix(H_asym) - b_fix * I) ./ a_fix rtol = 1e-15
+    @test maximum(abs, eigvals(Hermitian(Matrix(hf.H)))) < 1
+
+    # Exact-trace moments (identity probes). On the Gauss–Chebyshev nodes the
+    # reconstructed first moment is exactly b + g₁ a μ₁, with μ₁ the mean of
+    # (λ - b)/a, so ∫E ρ dE = b + g₁ (Tr H / N - b): the stored centre must be
+    # the one subtracted from H.
+    NC_asym = 64
+    m_asym = KPM.dos_moments(hf; NC = NC_asym, psi_in = Matrix{ComplexF64}(I, N_asym, N_asym))
+    Nq = 512
+    xq = [cos((k - 0.5) * pi / Nq) for k = 1:Nq]
+    Eq = hf.a .* xq .+ hf.b
+    _, rho_q = KPM.dos(m_asym; E_grid = Eq)
+    weights = hf.a * pi .* sqrt.(1 .- xq .^ 2) ./ Nq
+    g1 = KPM.JacksonKernel(1, NC_asym)
+    mean_E = sum(lambda) / N_asym
+    @test sum(weights .* rho_q) ≈ 1.0 rtol = 1e-12
+    @test sum(weights .* Eq .* rho_q) ≈ b_fix + g1 * (mean_E - b_fix) rtol = 1e-12
+
+    @test KPM.rescale(H_asym; fixed_a = 3).b === 0.0
+    @test_throws ArgumentError KPM.rescale(H_asym; fixed_b = 0.5)
+    @test_throws ArgumentError KPM.rescale(H_asym; center = true, fixed_a = 3, fixed_b = 0.5)
+end
+
+@testset "explicitly parameterized constructors" begin
+    Hd = zeros(2, 2)
+    hx = KPM.RescaledHamiltonian{Matrix{Float64}}(Hd, 2, 0.5)
+    hi = KPM.RescaledHamiltonian(Hd, 2, 0.5)
+    @test typeof(hx) === typeof(hi)
+    @test (hx.H, hx.a, hx.b) == (hi.H, hi.a, hi.b)
+    @test_throws ArgumentError KPM.RescaledHamiltonian{Matrix{Float64}}(Hd, -1.0, 0.0)
+    @test_throws ArgumentError KPM.RescaledHamiltonian{Matrix{Float64}}(Hd, 1.0, NaN)
+
+    mu = ComplexF64[0, 1]
+    mx = KPM.CurrentMoments{ComplexF64}(mu, 1.0, 0.0, 2, 1)
+    mi = KPM.CurrentMoments(mu, 1.0, 0.0, 2, 1)
+    @test typeof(mx) === typeof(mi)
+    @test (mx.mu, mx.a, mx.b, mx.NH, mx.NR) == (mi.mu, mi.a, mi.b, mi.NH, mi.NR)
+    @test_throws ArgumentError KPM.CurrentMoments{ComplexF64}(mu, 0.0, 0.0, 2, 1)
+    @test_throws ArgumentError KPM.CurrentMoments{ComplexF64}(mu, 1.0, Inf, 2, 1)
+end
+
+@testset "rescale fixed centre: exact formula across storage and eltype" begin
+    rng = Xoshiro(71)
+    A = randn(rng, ComplexF64, 12, 12)
+    Hc = (A + A') ./ 2
+    Hr = real.(Hc)
+    a_fix, b_fix = 4.0, -0.7
+    for H_any in (Hr, Hc, sparse(Hr), sparse(Hc))
+        hf = KPM.rescale(H_any; fixed_a = a_fix, fixed_b = b_fix)
+        @test hf.H == (H_any - b_fix * I) / a_fix
+        @test typeof(hf.H) == typeof(H_any)
+        @test (hf.a, hf.b) === (a_fix, b_fix)
+    end
+end
