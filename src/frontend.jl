@@ -412,6 +412,12 @@ function _check_optical_metadata(m2::ConductivityMoments, m1::CurrentMoments)
     (m1.a, m1.b, m1.NH) == (m2.a, m2.b, m2.NH) || throw(
         ArgumentError("current and conductivity moments must share a, b, and NH"),
     )
+    # the diamagnetic term uses the first NC current moments
+    nc(m1) >= nc(m2) || throw(
+        ArgumentError(
+            "current moments have NC=$(nc(m1)); the conductivity moments need at least $(nc(m2))",
+        ),
+    )
     return nothing
 end
 

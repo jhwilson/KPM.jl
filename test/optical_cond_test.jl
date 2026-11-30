@@ -884,6 +884,19 @@ end
             area = area,
             m1 = bad_m1,
         )
+        short_m1 = KPM.CurrentMoments(
+            m1xx_small.mu[1:(end-1)],
+            m1xx_small.a,
+            m1xx_small.b,
+            m1xx_small.NH,
+            m1xx_small.NR,
+        )
+        @test_throws ArgumentError KPM.optical_cond(
+            mxx_small,
+            omega_api;
+            area = area,
+            m1 = short_m1,
+        )
         @test_throws ArgumentError KPM.optical_cond(mxy_small, 0.0; area = area)
         @test_throws ArgumentError KPM.optical_cond(
             mxy_small,
