@@ -178,8 +178,10 @@ The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
     `:NONE` keeps all μmn; `:ODD` keeps only μmn with `mod(m+n, 2)==1` and
     `:EVEN` only `mod(m+n, 2)==0`, zeroing the rest. The blocked GEMM computes
     every entry regardless, so parity costs nothing and saves nothing in time;
-    `moment_parity=:EVEN` on a particle-hole symmetric model removes the
-    stochastic noise in the entries that vanish by symmetry.
+    `moment_parity=:EVEN` removes the stochastic noise in the odd entries when
+    they vanish identically, which needs a *unitary* operator anticommuting
+    with `H` and mapping `Jα`, `Jβ` to the same `±` multiple of themselves (an
+    antiunitary particle-hole symmetry is not enough in general).
 
 **working spaces KWARGS**: The following keyword args are simply providing working
 place arrays to avoid repetitive allocation and GC. They are automatically

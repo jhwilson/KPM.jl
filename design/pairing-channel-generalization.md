@@ -78,7 +78,12 @@ Findings from the 2026-07 review of the PR-#4 code:
   spectrum has exact ±E pairs. Mixed-parity `D` has no exact PH symmetry —
   and nothing breaks: `b = 0` is a radial bound, protected by the runtime
   guards and the Gershgorin option; only Chebyshev resolution is paid.
-  `moment_parity=:EVEN` eligibility inherits the same parity conditions.
+  `moment_parity=:EVEN` eligibility does **not** follow from these
+  antiunitary symmetries: at `q ≠ 0` they only make the odd-`(n+m)` stiffness
+  moments imaginary. Exact vanishing needs a unitary chiral operator (global
+  Nambu phase × `τ_y`), present when the hole kinetic block is `-h` itself
+  (`:intervalley`, or real `h` under `:conjugate`) and `D† = c D` with
+  `|c| = 1`; `superfluid_stiffness` checks this and refuses `:EVEN` otherwise.
 - **R4: Hartree channel.** The scalar `-(U/2)n` diagonal is minimal but the
   `n` vector is already an arbitrary site potential. Fock exchange and
   inter-site Hartree are out of scope here (separate plan if needed).

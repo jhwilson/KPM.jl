@@ -430,6 +430,32 @@ function _kpm2d_workspace(NH::Integer, NR::Integer; arr_size::Integer, right_blo
     )
 end
 
+# Odd-(n+m) stiffness moments vanish identically, at every q, when a unitary
+# S = W τ_y W' (W = diag(e^{iθ}, e^{-iθ}), a global Nambu phase) anticommutes
+# with H_BdG and commutes with J(±q). That needs a hole kinetic block equal to
+# -h itself (:intervalley, or real h under :conjugate; then both vertex blocks
+# coincide too) and D' == c D for a unimodular scalar c. The antiunitary
+# particle-hole symmetry alone only makes the odd moments imaginary at q ≠ 0.
+function _even_parity_exact(op::BdGOperator)
+    tol = sqrt(eps())
+    h = op.h
+    if op.hole_convention === :conjugate && eltype(h) <: Complex
+        vals = h isa SparseMatrixCSC ? nonzeros(h) : h
+        maximum(x -> abs(imag(x)), vals; init = 0.0) <=
+        tol * maximum(abs, vals; init = 0.0) || return false
+    end
+    op.D isa AbstractMatrix || return false
+    D = SparseMatrixCSC{ComplexF64,Int}(sparse(op.D))
+    vals = nonzeros(D)
+    isempty(vals) && return true
+    scale, k = findmax(abs, vals)
+    scale == 0 && return true
+    i = rowvals(D)[k]
+    j = searchsortedlast(D.colptr, k)
+    c = conj(D[j, i]) / vals[k]
+    return maximum(abs, nonzeros(sparse(D') - c * D); init = 0.0) <= tol * scale
+end
+
 """
     superfluid_stiffness(op::BdGOperator, pos::AbstractMatrix{<:Real},
                          q::AbstractVector{<:Real}; beta, eta, ...)
@@ -487,6 +513,17 @@ left recurrence block grows to the largest size the memory budget allows
 `include_diamagnetic=true` the diamagnetic traces allocate three further
 `NH × NR` blocks after it is released.
 
+`moment_parity=:EVEN` zeroes the odd-`(n+m)` moments, which is exact only when
+they vanish identically. That needs a *unitary* operator anticommuting with
+`H_BdG` and commuting with `J(±q)`; the antiunitary particle-hole symmetry
+(`tau_y K` or `tau_x K`) alone makes the odd moments purely imaginary at
+`q ≠ 0`, not zero, and dropping them shifts `Pi`. The function accepts
+`:EVEN` only when it can certify such an operator (a global Nambu phase times
+`tau_y`): the hole kinetic block must be `-h` itself (`hole_convention=:intervalley`,
+or real `h` under `:conjugate`) and `D' == c*D` for a unimodular scalar `c`
+(onsite gap of uniform phase, real even- or odd-parity bond pairing, Hermitian
+`D`). Otherwise, and for `:ODD`, it throws an `ArgumentError`.
+
 With a CUDA GPU active, both moment computations (and the optional
 diamagnetic traces) run on the device: the assembled BdG matrices, vertices,
 probes, and Chebyshev workspaces are moved automatically, while scale
@@ -533,6 +570,16 @@ function superfluid_stiffness(
     0 < rescale_eps < 2 || throw(
         ArgumentError(
             "superfluid_stiffness: rescale_eps must satisfy 0 < rescale_eps < 2 (got $rescale_eps)",
+        ),
+    )
+    moment_parity in (:NONE, :EVEN) || throw(
+        ArgumentError(
+            "superfluid_stiffness: moment_parity must be :NONE or :EVEN (got $moment_parity)",
+        ),
+    )
+    moment_parity === :EVEN && !_even_parity_exact(op) && throw(
+        ArgumentError(
+            "superfluid_stiffness: moment_parity=:EVEN is exact only if the odd moments vanish identically; this requires a real h (or hole_convention=:intervalley) and a pairing matrix with D' == c*D for a unimodular scalar c (e.g. an onsite gap of uniform phase, or real even- or odd-parity bond pairing). Use moment_parity=:NONE.",
         ),
     )
 

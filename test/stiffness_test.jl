@@ -414,6 +414,106 @@ end
     @test isapprox(r_even.Ds_over_pi, r_none.Ds_over_pi; rtol = 1e-10)
 end
 
+@testset "moment_parity :EVEN guard (unitary chiral symmetry required)" begin
+    # Hermitian complex hopping: random bond phases on the 3x3 torus.
+    rng = Xoshiro(7)
+    I_, J_, V_ = findnz(hsq)
+    phases = Dict{Tuple{Int,Int},Float64}()
+    hc = sparse(
+        I_,
+        J_,
+        [
+            V_[k] * cis((I_[k] < J_[k] ? 1 : -1) * get!(phases, minmax(I_[k], J_[k]), randn(rng))) for k in eachindex(V_)
+        ],
+        9,
+        9,
+    )
+    # Real odd-parity bond pairing on x bonds.
+    Dodd = spzeros(ComplexF64, 9, 9)
+    for k in eachindex(V_)
+        dispsq(I_[k], J_[k])[1] == 1 || continue
+        Dodd[I_[k], J_[k]] = 0.3
+        Dodd[J_[k], I_[k]] = -0.3
+    end
+    real_delta = 0.45 .+ 0.1 .* randn(rng, 9)
+    base = (; mu = -0.7, U = 2.0, n = fill(0.4, 9))
+    psi_id = Matrix{ComplexF64}(I, 18, 18)
+    common = (;
+        beta = 10.0,
+        eta = 0.15,
+        omega = 0.3,
+        NC = 128,
+        psi_in = psi_id,
+        volume = 1.0,
+        disp = dispsq,
+    )
+
+    allowed = (
+        KPM.BdGOperator(hsq; base..., D = Dodd, hole_convention = :conjugate),
+        KPM.BdGOperator(
+            hc;
+            base...,
+            Delta = cis(0.6) .* real_delta,
+            hole_convention = :intervalley,
+            assume_intervalley = true,
+        ),
+    )
+    for op in allowed
+        r_none = KPM.superfluid_stiffness(op, possq, qy; common..., moment_parity = :NONE)
+        r_even = KPM.superfluid_stiffness(op, possq, qy; common..., moment_parity = :EVEN)
+        @test isapprox(r_even.Pi_SC, r_none.Pi_SC; rtol = 1e-10)
+        @test isapprox(r_even.Pi_N, r_none.Pi_N; rtol = 1e-10)
+        @test isapprox(r_even.Ds_over_pi, r_none.Ds_over_pi; rtol = 1e-10)
+    end
+
+    refused = (
+        KPM.BdGOperator(hc; base..., Delta = real_delta, hole_convention = :conjugate),
+        KPM.BdGOperator(hsq; base..., Delta = [0.4cis(0.9i) for i = 1:9]),
+        # Real mixed parity; the random onsite part breaks translations, which
+        # would otherwise add an accidental chiral symmetry on this torus.
+        KPM.BdGOperator(
+            hsq;
+            base...,
+            D = Dodd + sparse(Diagonal(ComplexF64.(0.3 .* rand(rng, 9)))),
+            hole_convention = :conjugate,
+        ),
+    )
+    for op in refused
+        # Premise: the odd moments are nonzero far above roundoff (~1e-16).
+        Jq = KPM.nambu_current_q(
+            sparse(op.h),
+            possq,
+            qy;
+            disp = dispsq,
+            hole_convention = op.hole_convention,
+        )
+        Jmq = KPM.nambu_current_q(
+            sparse(op.h),
+            possq,
+            -qy;
+            disp = dispsq,
+            hole_convention = op.hole_convention,
+        )
+        mu = KPM.kpm_2d(KPM.rescale(op).H, Jq, Jmq, 32, 18, 18; psi_in = psi_id)
+        odd_max = maximum(abs(mu[n, m]) for n = 1:32, m = 1:32 if isodd(n + m))
+        @test odd_max > 1e-6 * maximum(abs, mu)
+        @test_throws ArgumentError KPM.superfluid_stiffness(
+            op,
+            possq,
+            qy;
+            common...,
+            moment_parity = :EVEN,
+        )
+    end
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        allowed[1],
+        possq,
+        qy;
+        common...,
+        moment_parity = :ODD,
+    )
+end
+
 @testset "volume and g_J prefactor routing" begin
     opd = KPM.BdGOperator(
         hsq;
