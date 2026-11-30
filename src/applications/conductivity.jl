@@ -212,21 +212,25 @@ function d_dc_cond(
     kernel = JacksonKernel,
     dE_order = 0,
 )
-    if (NC==0)
-        # if not specified, take full
-        NC = size(μ)[1]
-    else
-        if NC > size(μ)[1]
-            @warn "NC=$(NC) exceeds the maximum size of μ; decreased to $(size(μ)[1])."
-        end
-        NC = min(size(μ)[1], NC)
+    # integer scales and energies would wrap or truncate in (E - b)/a and a^2
+    a = Float64(a)
+    b = Float64(b)
+    E = convert(AbstractVector{Float64}, E)
+
+    NC_max = min(size(μ, 1), size(μ, 2))
+    if NC == 0
+        NC = NC_max
+    elseif NC > NC_max
+        @warn "NC=$(NC) exceeds the maximum size of μ; decreased to $(NC_max)."
     end
+    NC = Int(min(NC, NC_max))
 
     dσE = zeros(Float64, size(E))
 
     # Host-side reconstruction: the Γ contraction runs on dual numbers for
     # dE_order ≥ 1, which the device kernels do not support.
-    μtilde = maybe_to_host(mu2D_apply_kernel_and_h(μ[1:NC, 1:NC], NC, kernel))
+    μNC = size(μ) == (NC, NC) ? μ : μ[1:NC, 1:NC]
+    μtilde = maybe_to_host(mu2D_apply_kernel_and_h(μNC, NC, kernel))
 
     g(x) = _d_dc_cond_single(μtilde, a, b, x, NC)
     for _ = 1:dE_order

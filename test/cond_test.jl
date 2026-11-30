@@ -182,3 +182,20 @@ end
     @test t_mut ≈ t_nomut
     @test all(mu2 .== 1)  # input untouched
 end
+
+@testset "d_dc_cond input types and rectangular moments" begin
+    # one moment: dσ/dE = 2x / (a² (1 - x²)²) with x = (E - b)/a
+    exact(a, b, E) = (x = (E - b) / a; 2x / (a^2 * (1 - x^2)^2))
+    μ1 = ones(ComplexF64, 1, 1)
+    @test KPM.d_dc_cond(μ1, UInt(2), UInt[0]; b = UInt(1)) ≈ [exact(2.0, 1.0, 0.0)]
+    @test KPM.d_dc_cond(μ1, Int8(16), Int8[8]) ≈ [exact(16.0, 0.0, 8.0)]
+
+    μ = [ComplexF64(1 / (n + 2m)) for n = 1:6, m = 1:6]
+    ref = KPM.d_dc_cond(μ[1:2, 1:2], 2.0, [0.3])
+    @test KPM.d_dc_cond(μ, 2.0, [0.3]; NC = big(2)) == ref
+    @test KPM.d_dc_cond(μ, 2.0, [0.3]; NC = UInt(2)) == ref
+    # the smaller dimension bounds the order for rectangular input
+    @test KPM.d_dc_cond(μ[1:4, 1:2], 2.0, [0.3]) == ref
+    @test KPM.d_dc_cond(μ[1:2, 1:4], 2.0, [0.3]) == ref
+    @test (@test_logs (:warn,) KPM.d_dc_cond(μ[1:4, 1:2], 2.0, [0.3]; NC = 3)) == ref
+end
