@@ -90,9 +90,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kubo_bastin_cond` throws an `ArgumentError` for `NC ≤ 0`, and the default
   `sigma_min` band scan of the scalar `thermoelectric` sizes its grid from `NC`
   after clamping to the moment table.
-- Every reconstruction from a stored moment table except `two_energy_response`
-  (which still throws for an oversized `NC`) reduces an `NC` above the moment
-  limit to that limit with one warning naming both values, and throws an
+- Every reconstruction from a stored moment table reduces an `NC` above the
+  moment limit to that limit with one warning naming both values, and throws an
   `ArgumentError` for `NC ≤ 0`, except that `dos`, `dos0`, `d_dc_cond` and the
   `greens` family keep `NC = 0` as "all moments" and reject only negative `NC`.
   The limit is the smallest table dimension, and for `greens`, `ldos` and
@@ -110,7 +109,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   clamp warning instead of two. Defaults derived from `NC` (`quad_N = 8NC`,
   `N_int = 2NC`) still use the requested `NC`. The tensor `thermoelectric`
   sizes its default `sigma_min` band scan from the reduced `NC`, as the scalar
-  method already did.
+  method already did. `two_energy_nodes` and
+  `two_energy_response` (matrix and `ConductivityMoments` methods) threw an
+  `ArgumentError` for an oversized `NC`; they still require a square table
+  with at least 2 moments per axis.
 - The static case of `two_energy_response` (`eta = 0`, also used by
   `superfluid_stiffness` with `eta = 0`) is now the continuum double integral
   of the kernel-improved moment polynomial against the Fermi divided
