@@ -378,6 +378,8 @@ nambu_current_q
 nambu_diamagnetic
 diamagnetic_term
 two_energy_response
+two_energy_nodes
+TwoEnergyNodes
 superfluid_stiffness
 ```
 
