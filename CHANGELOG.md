@@ -79,7 +79,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   throws an `ArgumentError` above it, where the Fermi edge is narrower than
   double precision resolves in `(E - b)/a`. `TwoEnergyNodes` gains the field
   `P`, and its constructor takes it after `x`. The `eta > 0` path is
-  unchanged. Responses are in `[J]^2 / (energy × volume)`.
+  unchanged. Responses are in `[J]^2 / (energy × volume)`. Inputs are assumed
+  to be of ordinary floating-point magnitude: moment tables or scales near
+  `1e±300` are outside the supported range.
 
 ### Removed
 

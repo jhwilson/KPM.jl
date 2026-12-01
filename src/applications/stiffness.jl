@@ -163,6 +163,11 @@ absolute error of `Pi` is about `tol g_J NH sum|mu_tilde| / (volume a)`, with
 sums, so cancellation inside them is measured against `sum|mu_tilde|`). The
 cost is `O(NC × quadrature nodes)`, roughly `O(NC^2)`.
 
+These statements assume inputs of ordinary floating-point magnitude. Moment
+tables or scales (`a`, `b`, `Ef`, `volume`, `beta`) near `1e±300`, where an
+intermediate sum or product overflows or underflows, are outside the
+supported range and are not guarded.
+
 Behaviour change: the former node sum sampled `f` on the nodes and replaced
 the divided difference by the midpoint derivative on a strip
 `|E_P - E_Q| < 1e-8 max(a, 1)` of fixed width; neither survives here, so it
@@ -446,7 +451,9 @@ When `eta == 0`, only the static finite-temperature case (`omega == 0` and
 finite `beta <= 1e13 / a`) is defined. It is the continuum double integral of
 the truncated, kernel-improved polynomial against the Fermi divided
 difference, does not depend on `Np`, and is documented with its accuracy on
-the [`TwoEnergyNodes`](@ref) method.
+the [`TwoEnergyNodes`](@ref) method. Inputs are assumed to be of ordinary
+floating-point magnitude; moments or scales near `1e±300` are outside the
+supported range.
 
 The result carries `[J]^2 / (energy × volume)` in the caller's units. The
 primary use is BdG response, where the Fermi level is normally `Ef = 0`
