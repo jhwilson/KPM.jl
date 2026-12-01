@@ -77,3 +77,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Documentation of the `g_J` rule for `superfluid_stiffness` and
   `diamagnetic_term`: 1 for the reduced `(c↑, c†↓)` layout, 1/2 for a full
   `(c, c†)` Nambu layout.
+- `two_energy_nodes` and `TwoEnergyNodes`: the node contraction of the 2D
+  moments, built once and passed to `two_energy_response` to sweep `beta`,
+  `eta`, `omega`, or `Ef` at `O(Np^2)` cost per point without an `Np × Np`
+  allocation.
