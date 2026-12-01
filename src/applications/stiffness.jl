@@ -7,10 +7,10 @@ Kernel-improved 2D moments evaluated on a Gauss--Chebyshev node grid, ready
 for [`two_energy_response`](@ref) at any `beta`, `eta`, `omega`, and `Ef`.
 Build it with [`two_energy_nodes`](@ref). Fields:
 
-- `Gamma[P,Q] = sum_{n,m} T_n(x_P) mu_tilde[n,m] T_m(x_Q)`, where `mu_tilde`
-  is the moment matrix after the damping kernel and `h_n` factors. The row
-  node `P` pairs with the first moment index `n` and the column node `Q` with
-  `m`; with the `kpm_2d` convention
+- `Gamma[P,Q] = sum_{n,m} T_{n-1}(x_P) mu_tilde[n,m] T_{m-1}(x_Q)`, where
+  `mu_tilde` is the moment matrix after the damping kernel and `h_n` factors.
+  The row node `P` pairs with the first moment index `n` and the column node
+  `Q` with `m`; with the `kpm_2d` convention
   `mu2D[n,m] = Tr[Jalpha T_{m-1}(H_norm) Jbeta T_{n-1}(H_norm)] / D`, the row
   node carries eigenstate `p` and the column node eigenstate `q`.
 - `x`: the `Np` Gauss--Chebyshev nodes of `H_norm`; physical energies are
@@ -18,7 +18,9 @@ Build it with [`two_energy_nodes`](@ref). Fields:
 - `a`, `b`: the rescaling `H_norm = (H - b I) / a`.
 - `NH`: the Hilbert-space dimension `D`.
 
-`Gamma` depends only on the moments, `NC`, the kernel, and `Np`.
+`Gamma` depends only on the moments, `NC`, the kernel, and `Np`, and is only
+meaningful on the grid `x` it was contracted on; treat both arrays as
+read-only. Everything is stored in double precision.
 """
 struct TwoEnergyNodes
     Gamma::Matrix{ComplexF64}
@@ -26,6 +28,16 @@ struct TwoEnergyNodes
     a::Float64
     b::Float64
     NH::Int
+    function TwoEnergyNodes(Gamma, x, a, b, NH)
+        !isempty(x) && size(Gamma) == (length(x), length(x)) || throw(
+            ArgumentError(
+                "TwoEnergyNodes: Gamma size $(size(Gamma)) does not match $(length(x)) nodes",
+            ),
+        )
+        a > 0 || throw(ArgumentError("TwoEnergyNodes: a must be positive (got $a)"))
+        NH > 0 || throw(ArgumentError("TwoEnergyNodes: NH must be positive (got $NH)"))
+        return new(Gamma, x, a, b, NH)
+    end
 end
 
 """
@@ -36,8 +48,8 @@ end
 
 Apply `kernel` and the `h_n` factors to the leading `NC × NC` block of the
 `kpm_2d` moments `mu2D` and contract them onto `Np` Gauss--Chebyshev nodes.
-This is the `O(Np NC^2)` part of [`two_energy_response`](@ref); build it once
-and reuse it to sweep `beta`, `eta`, `omega`, or `Ef`. Index conventions are
+This is the `O(Np NC^2 + Np^2 NC)` part of [`two_energy_response`](@ref);
+build it once and reuse it to sweep `beta`, `eta`, `omega`, or `Ef`. Index conventions are
 documented on [`TwoEnergyNodes`](@ref).
 """
 function two_energy_nodes(
@@ -81,10 +93,13 @@ Reconstruct the generic two-energy response (see the matrix method of
     Pi = (g_J NH / (volume Np^2)) sum_{P,Q} Gamma[P,Q] F(E_P, E_Q),
 
 with `F = (f_P - f_Q) / (omega + E_P - E_Q + i eta)` for `eta > 0`, and the
-Fermi divided difference (`-beta*f*(1-f)` at coincident energies) for
-`eta == 0`, which requires `omega == 0` and finite `beta`. `f` is the Fermi
-function at `Ef` and inverse temperature `beta`; `beta = Inf` is a step with
-`f(Ef) = 1/2`. The cost is `O(Np^2)` with no `Np × Np` allocation.
+Fermi divided difference for `eta == 0`, which requires `omega == 0` and
+finite `beta`; node pairs closer than `1e-8 * max(a, 1)` in energy, the
+diagonal included, take the derivative `-beta*f*(1-f)` at their midpoint. `f`
+is the Fermi function at `Ef` and inverse temperature `beta`; `beta = Inf` is
+a step with `f(Ef) = 1/2`. `beta`, `eta`, `omega`, and `Ef` are converted to
+`Float64` before they are checked, so an `eta` that underflows to zero is the
+static case. The cost is `O(Np^2)` with no `Np × Np` allocation.
 """
 function two_energy_response(
     nodes::TwoEnergyNodes;
@@ -101,19 +116,12 @@ function two_energy_response(
             "two_energy_response: Gamma size $(size(nodes.Gamma)) does not match $Np nodes",
         ),
     )
-    _check_two_energy_arguments(beta, eta, omega, volume)
+    beta_f, eta_f, omega_f = Float64(beta), Float64(eta), Float64(omega)
+    _check_two_energy_arguments(beta_f, eta_f, omega_f, volume)
 
-    fermi = fermiFunctions(Float64(Ef), Float64(beta))
-    sum_GF = _two_energy_sum(
-        nodes.Gamma,
-        nodes.x,
-        nodes.a,
-        nodes.b,
-        fermi,
-        Float64(beta),
-        Float64(eta),
-        Float64(omega),
-    )
+    fermi = fermiFunctions(Float64(Ef), beta_f)
+    sum_GF =
+        _two_energy_sum(nodes.Gamma, nodes.x, nodes.a, nodes.b, fermi, beta_f, eta_f, omega_f)
     return ComplexF64(g_J * nodes.NH / volume / Np^2 * sum_GF)
 end
 
@@ -211,8 +219,8 @@ BdG response, where the Fermi level is normally `Ef = 0` because the chemical
 potential is already included in `H_BdG`.
 
 This method is `two_energy_response(two_energy_nodes(mu2D, a; b, NH, kernel,
-NC, Np); beta, eta, omega, Ef, volume, g_J)`. Each call repeats the
-`O(Np NC^2)` node contraction; to sweep `beta`, `eta`, `omega`, or `Ef` at
+NC, Np); beta, eta, omega, Ef, volume, g_J)`, evaluated in double precision.
+Each call repeats the `O(Np NC^2 + Np^2 NC)` node contraction; to sweep `beta`, `eta`, `omega`, or `Ef` at
 fixed moments, build [`two_energy_nodes`](@ref) once and call the
 [`TwoEnergyNodes`](@ref) method.
 """
@@ -232,7 +240,7 @@ function two_energy_response(
     Np::Integer = 2 * NC,
 )
     # reject bad reconstruction arguments before the O(Np NC^2) contraction
-    _check_two_energy_arguments(beta, eta, omega, volume)
+    _check_two_energy_arguments(Float64(beta), Float64(eta), Float64(omega), volume)
     nodes = two_energy_nodes(mu2D, a; b = b, NH = NH, kernel = kernel, NC = NC, Np = Np)
     return two_energy_response(
         nodes;

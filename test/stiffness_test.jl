@@ -240,8 +240,8 @@ end
 end
 
 # Transcription of the reconstruction before the node contraction was split
-# out: dense Gamma, dense F, sum(Gamma .* F). Gauss–Chebyshev nodes are written
-# out here rather than taken from the package.
+# out: dense Gamma, dense F, sum(Gamma .* F), on the package's own node rule
+# (a hand-written cos((2k-1)π/2Np) misses the exact zero node at odd Np).
 function old_two_energy_response(
     mu2D,
     a;
@@ -259,7 +259,7 @@ function old_two_energy_response(
 )
     mu_tilde =
         KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
-    nodes = [cos((2k - 1) * pi / (2Np)) for k in 1:Np]
+    nodes, _ = KPM.gausschebyshevt(Np)
     C = cos.((0:(NC-1)) .* acos.(nodes'))
     Gamma = transpose(C) * mu_tilde * C
     E = a .* nodes .+ b
@@ -319,6 +319,29 @@ const TWO_ENERGY_CASES = (
         )
         @test isapprox(new, old; rtol = 1e-12)
     end
+
+    # truncated NC, odd Np ≠ 2NC (a node exactly at x = 0), kernel given per axis
+    for c in TWO_ENERGY_CASES
+        kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef, volume = 1.0)
+        grid = (NC = 48, Np = 75, kernel = [KPM.JacksonKernel, KPM.LorentzKernels(3.0)])
+        nodes = KPM.two_energy_nodes(
+            mu2D_64,
+            STIFFNESS_A0;
+            b = STIFFNESS_B0,
+            NH = STIFFNESS_D,
+            grid...,
+        )
+        @test size(nodes.Gamma) == (75, 75)
+        old = old_two_energy_response(
+            mu2D_64,
+            STIFFNESS_A0;
+            b = STIFFNESS_B0,
+            NH = STIFFNESS_D,
+            kw...,
+            grid...,
+        )
+        @test isapprox(KPM.two_energy_response(nodes; kw...), old; rtol = 1e-12)
+    end
 end
 
 @testset "TwoEnergyNodes reuse, typed path, allocations, inference" begin
@@ -369,6 +392,16 @@ end
         omega = 0.3,
         volume = 1.0,
     )
+    # an eta that underflows in Float64 is the static case, checked as such
+    @test_throws ArgumentError KPM.two_energy_response(
+        nodes;
+        beta = 8.0,
+        eta = big"1e-400",
+        omega = 0.3,
+        volume = 1.0,
+    )
+    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 2, 2), [0.0], 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 1, 1), [0.0], 1.0, 0.0, -1)
 
     alloc_node_response(nodes, kw) = @allocated KPM.two_energy_response(nodes; kw...)
     Np = length(nodes.x)
