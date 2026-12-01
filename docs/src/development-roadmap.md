@@ -257,7 +257,7 @@ The typed layer provides `GreenMoments` with `green_moments` (independent
 pairs or equal-probe diagonal blocks) and `ldos_moments` (batched unit-site
 seeds), and reconstruction via `greens`, `ldos`, `spectral_function`, and the
 exact `spectral_weights` sum rule. The legacy `ldos_mu(H, NC, site)` raw path
-remains as a thin, metadata-free alternative. The milestone is tested against
+remains as an internal function; use `ldos_moments` and `ldos`. The milestone is tested against
 dense exact-diagonalization resolvents (the finite-``\eta`` CPGF route to
 ``10^{-8}``), adversarially reviewed, and validated with the CUDA device
 active (GPU-vs-CPU moment equality plus the full suite in GPU mode);

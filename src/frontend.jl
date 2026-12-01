@@ -207,7 +207,7 @@ BdG radial rescaling with center `b = 0` and
 `a = 2 * radius / (2 - eps)`. `bound=:power` uses the hardened multi-start
 [`spectral_radius`](@ref), which remains a lower estimate protected by
 recurrence guards. `bound=:gershgorin` uses the certified
-[`gershgorin_bound`](@ref) for assembled operators; its potentially larger
+`gershgorin_bound` for assembled operators; its potentially larger
 scale reduces physical resolution at fixed `NC`. A caller-supplied `radius`
 overrides either estimator, for example when a bandwidth bound is known.
 """
@@ -817,7 +817,7 @@ memory; loop over scalar calls instead if that is the binding constraint).
 For plain dense/sparse `h.H` the recurrence runs on the active device;
 operators without device-transfer methods (e.g. `Hermitian`/`Symmetric`
 wrappers) stay on the host, workspaces following the operator. Propagation
-is rejected by the relative stability guard of [`chebyshev_action!`](@ref)
+is rejected by the relative stability guard of `chebyshev_action!`
 when the recurrence grows unstably in the propagated states (a symptom of a
 rescaled spectrum outside the Chebyshev domain; the guard sees only the
 probe subspace).
@@ -870,13 +870,13 @@ Apply the Fermi operator ``P = f_\\beta(H - E_F)`` to a host vector or
 sharp and accurate when the Jackson-damped resolution
 ``\\Delta E \\approx \\pi\\,a/NC`` sits well inside a spectral gap at `Ef`;
 an eigenvalue exactly at `Ef` takes weight `1/2` (the midpoint convention
-of the package step [`fermiFunctions`](@ref), and what the Chebyshev series
+of the package step `fermiFunctions`, and what the Chebyshev series
 converges to at a jump), so place `Ef` in a gap for projector semantics. At
 finite `beta` the occupation is thermally smoothed and the operator is
 deliberately **not** idempotent — a Fermi–Dirac operator, not a subspace
 projector. Coefficients come from [`fermi_coefficients`](@ref) (see there
 for the required-`NC` policy and kernel choice), the action from
-[`chebyshev_action!`](@ref), which also supplies the recurrence stability
+`chebyshev_action!`, which also supplies the recurrence stability
 guard and device residence: the recurrence runs on the active device for
 plain dense/sparse `h.H`.
 """

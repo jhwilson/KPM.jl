@@ -37,7 +37,7 @@ for real `Hn` and `V`.
 
 `slots` optionally supplies the two preallocated complex `NH × NR` recurrence
 workspaces. Every `check_every` iterations (and at the last) the freshly
-written slot is checked by [`_check_chebyshev_columns`](@ref) against the
+written slot is checked by `_check_chebyshev_columns` against the
 seed column norms (`|T_n(x)| ≤ 1` on `[−1, 1]` makes every column
 non-expanding for a valid rescaling), throwing when the recurrence grows
 unstably — the rescaling margin was too tight. The guard sees only the
@@ -140,7 +140,7 @@ end
 """
     chebyshev_action(Hn, V, C; kwargs...)
 
-Allocating form of [`chebyshev_action!`](@ref). The output follows the
+Allocating form of `chebyshev_action!`. The output follows the
 residence of `Hn` and drops the singleton dimensions of vector inputs:
 matrix `V` with matrix `C` gives `NH × NR × K`, vector `C` drops the last
 axis, vector `V` drops the probe axis.

@@ -693,7 +693,10 @@ LorentzKernels
 
 ## API overview
 
-Below is a concise list of the main public APIs provided by the package.
+The names below are the supported API, listed in `KPM.PUBLIC_NAMES` and
+declared `public` on Julia 1.11 and later. The package exports nothing, so
+call them as `KPM.name`. Any other name in the module is internal and may
+change without notice.
 
 - Typed front end (recommended):
   - `rescale` → `RescaledHamiltonian` (`fixed_a`, `fixed_b` for a
@@ -726,11 +729,10 @@ Below is a concise list of the main public APIs provided by the package.
 
 - DOS / LDOS / Green functions:
   - `dos`, `dos0`
-  - `ldos_mu`
   - `greens`, `ldos`, `spectral_function` (raw moments and `GreenMoments`)
 
 - Unitary evolution:
-  - `evolve` (typed; adaptive `NC` via `evolution_order`)
+  - `evolve`, `evolve!` (typed; adaptive `NC` via `evolution_order`)
 
 - Fermi projector / local Chern marker:
   - `fermi_projector` (typed; coefficients via `fermi_coefficients`)
@@ -749,12 +751,13 @@ Below is a concise list of the main public APIs provided by the package.
 - Kernels:
   - `JacksonKernel`, `LorentzKernels`
 
-- Utilities and device helpers:
-  - `wrapAdd`, `normalizeH`, `isNotBoundary`, `timestamp`
-  - device helpers: `whichcore`, `maybe_to_device`, `maybe_to_host`, `maybe_on_device_rand`, `maybe_on_device_zeros`
+- Setup:
+  - `normalizeH` (raw rescaling), `spectral_radius`, `random_phase_vectors`
+  - `whichcore` (whether the GPU path is active)
 
-For more details see the full API reference below.
+For details see the API reference below.
 
 ```@autodocs
 Modules = [KPM]
+Filter = x -> any(name -> getfield(KPM, name) === x, KPM.PUBLIC_NAMES)
 ```

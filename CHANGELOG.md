@@ -143,6 +143,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A defined public API: `KPM.PUBLIC_NAMES` lists the supported names, which
+  are declared `public` on Julia 1.11 and later. Nothing is exported. Names
+  outside the list are internal and may change without notice, and the
+  documentation now publishes only the public ones. Internal from here on,
+  among names the documentation used to list: the device helpers
+  (`maybe_to_device`, `maybe_to_host`, `maybe_on_device_zeros`,
+  `maybe_on_device_rand`), `ldos_mu`, `wrapAdd`, `isNotBoundary`,
+  `timestamp`, `fermiFunctions`, `seebeck_solve`, `evolution_coefficients`,
+  `evolution_tail` and `green_coefficients!`. `chebyshev_action!` stays
+  internal, as the roadmap describes it.
 - `KuboBastinResponse` (`kubo_bastin_response`) and `TransportResponse`
   (`transport_response`): a conductivity moment table reduced once to the
   Fourier or Chebyshev coefficients of its node contraction, for sweeps of

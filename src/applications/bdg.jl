@@ -49,7 +49,7 @@ for certified bounds and runtime guards.
 
 `op` may be device-resident (e.g. the assembled BdG matrix moved to GPU); the
 iteration then runs on the device. `v0` must always be a host vector, and the
-returned vector lives on the operator's device (`maybe_to_host` it before
+returned vector lives on the operator's device (copy it to the host before
 serializing).
 """
 function spectral_radius(
@@ -656,8 +656,8 @@ must occur in `sites`.
 
 Workspaces and the gather-based moment extraction follow the residence of
 `Hs`: pass a host operator for CPU execution or a device-resident assembled
-operator (`ScaledOperator(maybe_to_device(op), a, 0.0)`) to run the recurrence
-on the GPU. The returned moment matrices are always host arrays.
+operator (a `ScaledOperator` wrapping the assembled matrix on the device) to
+run the recurrence on the GPU. The returned moment matrices are always host arrays.
 """
 function bdg_channel_moments(
     Hs,
