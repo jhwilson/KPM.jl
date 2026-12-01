@@ -318,8 +318,11 @@ end
         kw -> KPM.dos0(m; kw...),
     )
     for f in calls
-        clamped = @test_logs (:warn, Regex("NC=$(N + 3) exceeds")) f((; NC = N + 3))
+        clamped = @test_logs (:warn,
+            Regex("NC=$(N + 3) exceeds the number of moments; decreased to $N\\.")) f((;
+            NC = N + 3))
         @test clamped == f((;))
+        @test_logs f((; NC = N - 4))
         # NC = 0 is the documented "all moments" default
         @test f((; NC = 0)) == f((;))
         @test_throws ArgumentError f((; NC = -1))

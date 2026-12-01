@@ -1111,8 +1111,11 @@ end
             N_int = 6)),
     )
     for (name, f) in calls
-        clamped = @test_logs (:warn, Regex("$name: NC=$(N + 3) exceeds")) f(N + 3)
+        pattern = Regex("$name: NC=$(N + 3) exceeds the number of moments; " *
+                        "decreased to $N\\.")
+        clamped = @test_logs (:warn, pattern) f(N + 3)
         @test clamped == f(N)
+        @test_logs f(N - 2)
         @test_throws ArgumentError f(0)
         @test_throws ArgumentError f(-1)
     end
@@ -1120,7 +1123,8 @@ end
     # a batch is clamped once, to its smallest table
     small = mu2[1:(N-2), 1:(N-2)]
     batch(NC) = KPM.optical_cond2((mu2, small), NC, 0.3; E_f = 0.1, lambda = 0.05)
-    clamped = @test_logs (:warn, Regex("NC=$(N + 3) exceeds the number of moments; " *
-                                       "decreased to $(N - 2)")) batch(N + 3)
+    clamped = @test_logs (:warn,
+        Regex("optical_cond2: NC=$(N + 3) exceeds the number of moments; " *
+              "decreased to $(N - 2)\\.")) batch(N + 3)
     @test clamped == batch(N - 2)
 end

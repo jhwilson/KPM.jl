@@ -26,7 +26,7 @@ rather than a uniform E grid); prefer it for absolute values.
 
   - `NC` : truncate to the first NC×NC moments (default `0`: all); the kernel
     is evaluated at order NC, so this equals passing `μ[1:NC, 1:NC]`. `NC`
-    larger than the table is reduced to the table size with a warning;
+    above the smaller table dimension is reduced to it with a warning;
     negative `NC` throws an `ArgumentError`.
 """
 function d_dc_cond end
@@ -40,8 +40,9 @@ longitudinal Kubo–Greenwood conductivity at Ef = b, but **not** in physical
 units — the D/A, (1-x_F²) and e²/h factors are not included. For an
 absolutely normalized, ED-validated conductivity use [`kubo_bastin_cond`](@ref).
 
-`NC` (default: the table size) truncates to the first NC×NC moments; larger
-values are reduced to the table size with a warning, and `NC ≤ 0` throws an
+`NC` (default `size(mu, 1)`) truncates to the first NC×NC moments. A value
+above the smaller table dimension is reduced to it with a warning, so a table
+with a shorter second axis warns at the default; `NC ≤ 0` throws an
 `ArgumentError`.
 """
 function dc_cond0 end
@@ -55,8 +56,9 @@ longitudinal Kubo–Greenwood conductivity, but **not** in physical units —
 the D/A, (1-x_F²) and e²/h factors are not included. For an absolutely
 normalized, ED-validated conductivity use [`kubo_bastin_cond`](@ref).
 
-`NC` (default: the table size) truncates to the first NC×NC moments; larger
-values are reduced to the table size with a warning, and `NC ≤ 0` throws an
+`NC` (default `size(mu, 1)`) truncates to the first NC×NC moments. A value
+above the smaller table dimension is reduced to it with a warning, so a table
+with a shorter second axis warns at the default; `NC ≤ 0` throws an
 `ArgumentError`.
 """
 function dc_cond_single end
@@ -211,8 +213,9 @@ Reduce the 2D moments `mu2D` (as for [`kubo_bastin_cond`](@ref)) to a
 [`KuboBastinResponse`](@ref): one O(NC²) pass over the kernel- and
 hn-improved table, after which `kubo_bastin_cond(r, Ef; area, beta)` costs
 O(nodes · NC) per call. Build it once for a sweep over `Ef` or `beta`. `NC`
-larger than the table is reduced to the table size with a warning; the
-response's default `quad_N` is 8 times that reduced NC. `a` and `b` are stored
+above the smaller table dimension is reduced to it with a warning, and
+`NC ≤ 0` throws an `ArgumentError`; the response's default `quad_N` is 8
+times that reduced NC. `a` and `b` are stored
 as Float64. GPU moment matrices are transferred to the host.
 """
 kubo_bastin_response(
@@ -283,8 +286,11 @@ coefficients acts coherently across nodes). The raw-moment method repeats
 that reduction on every call; for a sweep over `Ef` or `beta`, build
 [`kubo_bastin_response`](@ref) once and call the second method, which takes
 `a`, `b`, `NH` and the kernel from the response; its default `quad_N` is 8
-times the response's NC after clamping. GPU moment matrices are transferred to
-the host for this reconstruction.
+times the response's NC after clamping. In the raw-moment method `NC` above
+the smaller table dimension is reduced to it with a warning and `NC ≤ 0`
+throws an `ArgumentError`, while its default `quad_N = 8NC` is computed from
+the requested NC. GPU moment matrices are transferred to the host for this
+reconstruction.
 
 Arguments: `a`, `b` — rescaling of H; `Ef` — Fermi energy (physical units);
 `NH` — Hilbert-space dimension D; `area` — sample area A, in the same length

@@ -919,8 +919,9 @@ end
         end
     end
     @test length(KPM.transport_response(mu2D, a; b = b, NH = N, NC = 20).q) == 39
-    @test (@test_logs (:warn, r"NC=100 exceeds") KPM.transport_response(mu2D, a; b = b,
-        NH = N, NC = 100)).q == resp.q
+    @test (@test_logs (:warn,
+        r"NC=100 exceeds the number of moments; decreased to 64\.") KPM.transport_response(
+        mu2D, a; b = b, NH = N, NC = 100)).q == resp.q
 
     m = KPM.ConductivityMoments(mu2D, a, b, N, 1)
     rm = KPM.transport_response(m)
@@ -1012,11 +1013,28 @@ end
         ("thermoelectric", kw -> fields(KPM.thermoelectric([m z; z m], mu_chem; beta,
             volume = vol, q..., kw...))),
     )
+    ncwarn(name, req, used) =
+        Regex("$name: NC=$req exceeds the number of moments; decreased to $used\\.")
     for (name, f) in calls
-        clamped = @test_logs (:warn, Regex("$name: NC=$(NC + 5) exceeds")) f((;
-            NC = NC + 5))
+        clamped = @test_logs (:warn, ncwarn(name, NC + 5, NC)) f((; NC = NC + 5))
         @test isequal(clamped, f((;)))
+        @test_logs f((; NC = NC - 4))
         @test_throws ArgumentError f((; NC = 0))
         @test_throws ArgumentError f((; NC = -1))
+    end
+
+    # rectangular tables: the shorter axis bounds NC, whichever axis it is
+    for mu_r in (mu2D[:, 1:40], mu2D[1:40, :])
+        rect = (
+            ("transport_response", NC -> fields(KPM.transport_response(mu_r, a; b,
+                NH = N, NC))),
+            ("transport_distribution", NC -> KPM.transport_distribution(mu_r, a, E_test;
+                b, NH = N, volume = vol, NC)),
+        )
+        for (name, f) in rect
+            clamped = @test_logs (:warn, ncwarn(name, 70, 40)) f(70)
+            @test isequal(clamped, f(40))
+            @test_logs f(30)
+        end
     end
 end

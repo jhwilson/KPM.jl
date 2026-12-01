@@ -614,10 +614,27 @@ end
         ("d_cpge", NC -> KPM.d_cpge(mu3, NC, 0.3, 0.2, 0.1; lambda = 0.05)),
         ("d_cpge", NC -> KPM.d_cpge(mu3, NC, 0.3, 0.2; lambda = 0.05, N_int = 6)),
     )
+    ncwarn(name, req, used) =
+        Regex("$name: NC=$req exceeds the number of moments; decreased to $used\\.")
     for (name, f) in calls
-        clamped = @test_logs (:warn, Regex("$name: NC=$(N + 3) exceeds")) f(N + 3)
+        clamped = @test_logs (:warn, ncwarn(name, N + 3, N)) f(N + 3)
         @test clamped == f(N)
+        @test_logs f(N - 1)
         @test_throws ArgumentError f(0)
         @test_throws ArgumentError f(-1)
     end
+
+    # non-cubic table with the shortest axis second: that axis bounds NC
+    mu543 = randn(Xoshiro(50), ComplexF64, 5, 3, 4)
+    noncubic = (
+        ("cpge", NC -> KPM.cpge(mu543, NC, 0.3, 0.2; lambda = 0.05)),
+        ("d_cpge", NC -> KPM.d_cpge(mu543, NC, 0.3, 0.2, 0.1; lambda = 0.05)),
+    )
+    for (name, f) in noncubic
+        clamped = @test_logs (:warn, ncwarn(name, 6, 3)) f(6)
+        @test clamped == f(3)
+        @test_logs f(2)
+    end
+    # the rank check precedes the clamp
+    @test_throws "three-dimensional" KPM.cpge(fill(1.0 + 0im), 2, 0.3, 0.2; lambda = 0.05)
 end

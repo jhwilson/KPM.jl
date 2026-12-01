@@ -3,11 +3,9 @@
 # Keeping this permutation in one constant makes the labeling choice explicit.
 const _CPGE_SLOTS = (2, 1, 3)
 
-function _check_cpge_inputs(mu3, NC, omega1, omega2, lambda, delta)
-    NC > 0 || throw(ArgumentError("NC must be positive"))
+function _check_cpge_inputs(mu3, NC, omega1, omega2, lambda, delta, caller)
     ndims(mu3) == 3 || throw(ArgumentError("mu3 must be a three-dimensional moment table"))
-    all(size(mu3, d) >= NC for d = 1:3) ||
-        throw(ArgumentError("NC exceeds the supplied moment dimensions"))
+    NC = _table_nc(NC, minimum(size(mu3)), caller)
     lambda >= 0 || throw(ArgumentError("lambda must be nonnegative (got $lambda)"))
     delta >= 0 || throw(ArgumentError("delta must be nonnegative (got $delta)"))
     Omega = omega1 + omega2
@@ -24,7 +22,7 @@ function _check_cpge_inputs(mu3, NC, omega1, omega2, lambda, delta)
             ),
         )
     end
-    return nothing
+    return NC
 end
 
 function _cpge_green_coefficients!(g, z, lambda, delta, branch)
@@ -190,8 +188,7 @@ function cpge(
     quad_atol::Real = 0.0,
     maxevals::Integer = 10^6,
 )
-    NC = _table_nc(NC, minimum(size(mu3)), "cpge")
-    _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta)
+    NC = _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta, "cpge")
     mu_tilde = _cpge_kernel_moments(mu3, NC, kernel)
     F! = _cpge_node_function(
         mu_tilde,
@@ -244,8 +241,7 @@ function d_cpge(
     delta::Real = 0.0,
     kernel = JacksonKernel,
 )
-    NC = _table_nc(NC, minimum(size(mu3)), "d_cpge")
-    _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta)
+    NC = _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta, "d_cpge")
     -1 < x < 1 || throw(DomainError(x, "the resolved integrand requires -1 < x < 1"))
     mu_tilde = _cpge_kernel_moments(mu3, NC, kernel)
     F! = _cpge_node_function(
@@ -272,8 +268,7 @@ function d_cpge(
     N_int::Integer = 2NC,
     e_range = [-1.0, 1.0],
 )
-    NC = _table_nc(NC, minimum(size(mu3)), "d_cpge")
-    _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta)
+    NC = _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta, "d_cpge")
     N_int > 0 || throw(ArgumentError("N_int must be positive"))
     length(e_range) == 2 || throw(ArgumentError("e_range must have two endpoints"))
     e_range[1] < e_range[2] || throw(ArgumentError("e_range endpoints must be increasing"))

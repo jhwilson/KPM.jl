@@ -205,6 +205,8 @@ end
     mu = randn(Xoshiro(43), ComplexF64, N, N)
     a, b = 1.5, 0.1
     m = KPM.ConductivityMoments(mu, a, b, 4, 1)
+    ncwarn(name, req, used) =
+        Regex("$name: NC=$req exceeds the number of moments; decreased to $used\\.")
     calls = (
         ("dc_cond0", kw -> KPM.dc_cond0(mu, a; kw...)),
         ("dc_cond0", kw -> KPM.dc_cond0(m; kw...)),
@@ -212,10 +214,29 @@ end
         ("dc_cond_single", kw -> KPM.dc_cond_single(m, 0.3; kw...)),
     )
     for (name, f) in calls
-        clamped = @test_logs (:warn, Regex("$name: NC=$(N + 3) exceeds")) f((; NC = N + 3))
+        clamped = @test_logs (:warn, ncwarn(name, N + 3, N)) f((; NC = N + 3))
         @test clamped == f((;))
+        @test_logs f((; NC = N - 2))
         @test_throws ArgumentError f((; NC = 0))
         @test_throws ArgumentError f((; NC = -1))
+    end
+
+    # rectangular tables: the shorter axis bounds NC, whichever axis it is
+    for dims in ((12, 8), (8, 12))
+        mu_r = randn(Xoshiro(44), ComplexF64, dims...)
+        rect = (
+            ("dc_cond0", NC -> KPM.dc_cond0(mu_r, a; NC)),
+            ("dc_cond_single", NC -> KPM.dc_cond_single(mu_r, a, 0.3; b, NC)),
+            ("kubo_bastin_cond", NC -> KPM.kubo_bastin_cond(mu_r, a, 0.3; b, NH = 4,
+                area = 1.0, NC, quad_N = 64)),
+            ("kubo_bastin_response", NC -> KPM.kubo_bastin_response(mu_r, a; b, NH = 4,
+                NC).g),
+        )
+        for (name, f) in rect
+            clamped = @test_logs (:warn, ncwarn(name, 15, 8)) f(15)
+            @test clamped == f(8)
+            @test_logs f(6)
+        end
     end
 
     # d_dc_cond keeps its documented NC = 0 "all moments" sentinel
