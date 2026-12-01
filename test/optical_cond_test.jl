@@ -1095,3 +1095,36 @@ end
     @info "typed optical anchor block timings (s)" setup_time typed_bare_time dc_time dissipation_time gauge_time lehmann_time
 
 end
+
+@testset "NC beyond the stored table is clamped with a warning; NC ≤ 0 throws" begin
+    N = 8
+    rng = Xoshiro(47)
+    mu1 = randn(rng, ComplexF64, N)
+    mu2 = randn(rng, ComplexF64, N, N)
+    calls = (
+        ("optical_cond1", NC -> KPM.optical_cond1(mu1, NC, 0.3; E_f = 0.1)),
+        ("optical_cond2", NC -> KPM.optical_cond2(mu2, NC, 0.3; E_f = 0.1, lambda = 0.05)),
+        ("d_optical_cond1", NC -> KPM.d_optical_cond1(mu1, NC, 0.2)),
+        ("d_optical_cond1", NC -> KPM.d_optical_cond1(mu1, NC; N_int = 6)),
+        ("d_optical_cond2", NC -> KPM.d_optical_cond2(mu2, NC, 0.3, 0.2; lambda = 0.05)),
+        ("d_optical_cond2", NC -> KPM.d_optical_cond2(mu2, NC, 0.3; lambda = 0.05,
+            N_int = 6)),
+    )
+    for (name, f) in calls
+        pattern = Regex("$name: NC=$(N + 3) exceeds the number of moments; " *
+                        "decreased to $N\\.")
+        clamped = @test_logs (:warn, pattern) f(N + 3)
+        @test clamped == f(N)
+        @test_logs f(N - 2)
+        @test_throws ArgumentError f(0)
+        @test_throws ArgumentError f(-1)
+    end
+
+    # a batch is clamped once, to its smallest table
+    small = mu2[1:(N-2), 1:(N-2)]
+    batch(NC) = KPM.optical_cond2((mu2, small), NC, 0.3; E_f = 0.1, lambda = 0.05)
+    clamped = @test_logs (:warn,
+        Regex("optical_cond2: NC=$(N + 3) exceeds the number of moments; " *
+              "decreased to $(N - 2)\\.")) batch(N + 3)
+    @test clamped == batch(N - 2)
+end

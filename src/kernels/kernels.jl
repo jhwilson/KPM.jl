@@ -1,6 +1,18 @@
 # 1/2 factors
 hn(n::Integer) = (n!=0) + 1 # h(0) = 1, otherwise 2
 
+# `NC` read as a truncation of a stored moment table whose shortest axis holds
+# `NC_max` moments: larger values are clamped with a warning, and nonpositive
+# ones are rejected.
+function _table_nc(NC::Integer, NC_max::Integer, caller)
+    if NC > NC_max
+        @warn "$caller: NC=$NC exceeds the number of moments; decreased to $NC_max."
+        NC = NC_max
+    end
+    NC > 0 || throw(ArgumentError("$caller: NC must be positive (got $NC)."))
+    return NC
+end
+
 include("jackson_kernel.jl")
 include("lorentz_kernel.jl")
 

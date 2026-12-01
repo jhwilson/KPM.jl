@@ -77,6 +77,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kubo_bastin_cond` throws an `ArgumentError` for `NC ≤ 0`, and the default
   `sigma_min` band scan of the scalar `thermoelectric` sizes its grid from `NC`
   after clamping to the moment table.
+- Every reconstruction from a stored moment table except `two_energy_response`
+  (which still throws for an oversized `NC`) reduces an `NC` above the moment
+  limit to that limit with one warning naming both values, and throws an
+  `ArgumentError` for `NC ≤ 0`, except that `dos`, `dos0`, `d_dc_cond` and the
+  `greens` family keep `NC = 0` as "all moments" and reject only negative `NC`.
+  The limit is the smallest table dimension, and for `greens`, `ldos` and
+  `spectral_function` the number of moments (first axis). `dc_cond0` and
+  `dc_cond_single` previously threw a `BoundsError` for an oversized `NC` and
+  returned zero for `NC ≤ 0`; their default stays `size(mu, 1)`, so a table
+  with a shorter second axis warns at the default. `transport_response`,
+  `transport_distribution`, `transport_integrals` and `thermoelectric` clamped
+  without a warning. `optical_cond1`, `optical_cond2`, `d_optical_cond1`,
+  `d_optical_cond2`, `cpge` and `d_cpge` threw an `ArgumentError` for an
+  oversized `NC`, and the `d_optical_cond1`/`d_optical_cond2` grid methods
+  returned empty arrays for `NC ≤ 0` at the default `N_int`. `dos` and `dos0`
+  returned a meaningless result and `d_dc_cond` threw an `AssertionError` for
+  negative `NC`; `greens` already rejected it. `spectral_function` gives one
+  clamp warning instead of two. Defaults derived from `NC` (`quad_N = 8NC`,
+  `N_int = 2NC`) still use the requested `NC`. The tensor `thermoelectric`
+  sizes its default `sigma_min` band scan from the reduced `NC`, as the scalar
+  method already did.
 - The static case of `two_energy_response` (`eta = 0`, also used by
   `superfluid_stiffness` with `eta = 0`) is now the continuum double integral
   of the kernel-improved moment polynomial against the Fermi divided

@@ -303,3 +303,28 @@ end
     # ≥ (NH_big - NH_small)·NR·16 bytes going from NH_small to NH_big
     @test allocs_big - allocs_small < (NH_big - NH_small) * NR * 16 ÷ 2
 end
+
+@testset "NC beyond the stored moments is clamped with a warning; NC < 0 throws" begin
+    N = 16
+    rng = Xoshiro(45)
+    μ = [1.0; 0.3 .* randn(rng, N - 1)]
+    a, b = 1.7, 0.2
+    m = KPM.DosMoments(μ, a, b, 40, 1)
+    calls = (
+        kw -> KPM.dos(μ, a; b, N_tilde = 20, kw...),
+        kw -> KPM.dos(m; N_tilde = 20, kw...),
+        kw -> KPM.dos0(μ, a; kw...),
+        kw -> KPM.dos0(μ, a; dE_order = 2, kw...),
+        kw -> KPM.dos0(m; kw...),
+    )
+    for f in calls
+        clamped = @test_logs (:warn,
+            Regex("NC=$(N + 3) exceeds the number of moments; decreased to $N\\.")) f((;
+            NC = N + 3))
+        @test clamped == f((;))
+        @test_logs f((; NC = N - 4))
+        # NC = 0 is the documented "all moments" default
+        @test f((; NC = 0)) == f((;))
+        @test_throws ArgumentError f((; NC = -1))
+    end
+end

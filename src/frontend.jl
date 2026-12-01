@@ -1369,6 +1369,12 @@ correct.
     this is the symmetric projection, not the full conductivity or Seebeck
     tensor, and must not be presented as such.
 
+All entries must share one stored moment order (an `ArgumentError`
+otherwise). `NC` larger than that order is reduced to it with a warning, and
+`NC ≤ 0` throws an `ArgumentError`. The default `quad_N = 8NC` is computed
+from the requested NC, while the default `sigma_min` band scan sizes its grid
+from the reduced NC, as the scalar method does.
+
 This typed-only composition has no raw-`mu2D` tensor counterpart. The default
 `sigma_min` is `SEEBECK_SIGMA_FLOOR_RTOL` times the largest absolute diagonal
 band transport distribution. `neg_weight` records the maximum negative weight
@@ -1426,6 +1432,7 @@ function thermoelectric(
     end
 
     _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
+    NC = _table_nc(NC, nc(reference), "thermoelectric")
     responses = [
         _transport_response(m.mu, m.a, m.b, m.NH, kernel, NC, "thermoelectric") for
         m in M

@@ -506,3 +506,42 @@ end
     @test real.(A[:, 1]) ≈ (η / pi) ./ ((E .- εk1) .^ 2 .+ η^2) atol = 1e-8
     @test real.(G[:, 1]) ≈ (E .- εk1) ./ ((E .- εk1) .^ 2 .+ η^2) atol = 1e-8
 end
+
+@testset "NC beyond the stored moments warns once per call; NC < 0 throws" begin
+    N = 16
+    mu = randn(Xoshiro(46), ComplexF64, N, 2)
+    a, b = 1.7, 0.2
+    E = b .+ a .* [-0.6, 0.05, 0.45]
+    m = KPM.GreenMoments(mu, a, b, 40)
+    route = (; kernel = KPM.JacksonKernel)
+    calls = (
+        kw -> KPM.greens(mu, a, E; b, route..., kw...),
+        kw -> KPM.ldos(mu, a, E; b, route..., kw...),
+        kw -> KPM.spectral_function(mu, a, E; b, route..., kw...),
+        kw -> KPM.spectral_function(m, E; route..., kw...),
+    )
+    for f in calls
+        clamped = @test_logs (:warn,
+            Regex("NC=$(N + 3) exceeds the number of moments; decreased to $N\\.")) f((;
+            NC = N + 3))
+        @test clamped == f((;))
+        @test_logs f((; NC = N - 4))
+        # NC = 0 is the documented "all moments" default
+        @test f((; NC = 0)) == f((;))
+        @test_throws ArgumentError f((; NC = -1))
+    end
+
+    # the limit is the moment axis (4), not the probe-pair axis (2)
+    mu42 = randn(Xoshiro(49), ComplexF64, 4, 2)
+    for f in (
+        (mu, NC) -> KPM.greens(mu, a, E; b, route..., NC),
+        (mu, NC) -> KPM.ldos(mu, a, E; b, route..., NC),
+        (mu, NC) -> KPM.spectral_function(mu, a, E; b, route..., NC),
+    )
+        clamped = @test_logs (:warn,
+            r"NC=5 exceeds the number of moments; decreased to 4\.") f(mu42, 5)
+        @test clamped == f(mu42, 4)
+        three = @test_logs f(mu42, 3)
+        @test three == f(mu42[1:3, :], 0)
+    end
+end

@@ -26,8 +26,11 @@ with gₙ the damping kernel (Jackson by default) and h₀=1, hₙ=2 for n ≥ 1
   - `dE_order` : return the dE_order-th energy derivative instead via nested
     ForwardDiff derivatives.
 
-  - `NC` : truncate to the first NC moments (default: all); the kernel is
-    evaluated at order NC, so this equals passing `μ[1:NC]`.
+  - `NC` : truncate to the first NC moments (default `0`: all); the kernel is
+    evaluated at order NC, so this equals passing `μ[1:NC]`. `NC` larger than
+    the number of moments is reduced to it with a warning; negative `NC`
+    throws an `ArgumentError`. (When `H` is passed, `NC` is instead the number
+    of moments to compute.)
 
   - `NR` : number of random vectors (only used when `H` is passed).
 """
@@ -40,6 +43,10 @@ DOS (and, via `dE_order=2`, its second energy derivative) at the band
 center of the rescaling, i.e. at x = (E-b)/a = 0. With the default
 symmetric rescaling (b = 0) this is the DOS at E = 0. Uses the closed-form
 values of Tₙ(0), so only moments with even n contribute.
+
+`NC` truncates to the first NC moments (default `0`: all); larger values are
+reduced to the number of moments with a warning, and negative `NC` throws an
+`ArgumentError`.
 """
 function dos0 end
 
@@ -91,6 +98,8 @@ function dos(
     μ = maybe_to_device(μ)
     @assert H_rescale_factor > 0
     a = H_rescale_factor # for convenience
+    NC >= 0 ||
+        throw(ArgumentError("dos: NC must be nonnegative (0 = use all moments); got $NC."))
 
     if (NC == 0)
         NC = length(μ)
@@ -167,6 +176,8 @@ end
 function dos0(μ, H_rescale_factor; NC::Int64 = 0, kernel = JacksonKernel, dE_order = 0)
     @assert H_rescale_factor > 0
     a = H_rescale_factor # for convenience
+    NC >= 0 ||
+        throw(ArgumentError("dos0: NC must be nonnegative (0 = use all moments); got $NC."))
 
     if NC == 0
         NC = length(μ)

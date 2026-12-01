@@ -45,8 +45,12 @@ Exactly one of the two broadening routes must be chosen:
     exp(-n √(2η̃)). The emitted warning uses the exact complex `acos`, so it
     covers all regimes: heed it by increasing `NC` or `eta`.
 
-  - `b` : center shift of the rescaling (default 0). `NC` : truncate to the
-    first NC moments (default: all).
+  - `b` : center shift of the rescaling (default 0).
+
+  - `NC` : truncate to the first NC moments (default `0`: all). The limit is
+    the number of moments (first axis of `mu`), not the number of probe
+    pairs: a larger `NC` is reduced to it with a warning, and negative `NC`
+    throws an `ArgumentError`.
 """
 function greens end
 
@@ -144,7 +148,8 @@ Same arguments and broadening routes as [`greens`](@ref); returns a real
 array. Only meaningful for equal left/right probes — for independent bra/ket
 pairs use [`spectral_function`](@ref), whose off-diagonal entries are
 complex. With unit site probes and the per-state DOS convention, summing
-over all sites gives NH times the [`dos`](@ref) reconstruction.
+over all sites gives NH times the [`dos`](@ref) reconstruction. `NC` is
+bounded by the number of moments (first axis of `mu`), as in `greens`.
 """
 function ldos(mu::AbstractVecOrMat, H_rescale_factor::Real, E; kwargs...)
     :branch in keys(kwargs) &&
@@ -165,13 +170,23 @@ routes as [`greens`](@ref)):
 route: complex in general, real and ≥ 0 on the diagonal, where it reduces to
 -Im G^R_uu/π (= [`ldos`](@ref)). Integrated over all E it recovers the
 zeroth moment ⟨u|v⟩. Both branches are reconstructed from the same moments —
-no extra Chebyshev recurrences.
+no extra Chebyshev recurrences. `NC` is bounded by the number of moments
+(first axis of `mu`), as in `greens`; an oversized `NC` gives one clamp
+warning.
 """
-function spectral_function(mu::AbstractVecOrMat, H_rescale_factor::Real, E; kwargs...)
+function spectral_function(
+    mu::AbstractVecOrMat,
+    H_rescale_factor::Real,
+    E;
+    NC::Int = 0,
+    kwargs...,
+)
     :branch in keys(kwargs) && throw(
         ArgumentError("spectral_function uses both branches; `branch` cannot be chosen"),
     )
-    GR = greens(mu, H_rescale_factor, E; kwargs..., branch = :retarded)
-    GA = greens(mu, H_rescale_factor, E; kwargs..., branch = :advanced)
+    GR = greens(mu, H_rescale_factor, E; kwargs..., NC = NC, branch = :retarded)
+    # already clamped by the first call: warn about an oversized NC once
+    NC = min(NC, size(mu, 1))
+    GA = greens(mu, H_rescale_factor, E; kwargs..., NC = NC, branch = :advanced)
     return (im / (2 * pi)) .* (GR .- GA)
 end
