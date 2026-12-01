@@ -51,9 +51,154 @@ normalized, ED-validated conductivity use [`kubo_bastin_cond`](@ref).
 """
 function dc_cond_single end
 
+# Sums of the prepared table M (row n, column m, zero-based) along its
+# diagonals and anti-diagonals, in one column-major pass and in ComplexF64
+# whatever eltype(M). Offset layout:
+#   D[d + N]  = Σ_{m-n=d} M[n,m],    d ∈ -(N-1):(N-1)
+#   P[p + 1]  = Σ_{n+m=p} M[n,m],    p ∈ 0:(2N-2)
+#   Pm[p + 1] = Σ_{n+m=p} m·M[n,m]
+function _diagonal_sums(M::AbstractMatrix)
+    N = size(M, 1)
+    D = zeros(ComplexF64, 2N - 1)
+    P = zeros(ComplexF64, 2N - 1)
+    Pm = zeros(ComplexF64, 2N - 1)
+    @inbounds for m = 0:(N-1)
+        for n = 0:(N-1)
+            v = ComplexF64(M[n+1, m+1])
+            D[m-n+N] += v
+            P[n+m+1] += v
+            Pm[n+m+1] += m * v
+        end
+    end
+    return D, P, Pm
+end
+
+# g[k+1] (k = 0:2N-1) with Re Σ_nm M[n,m] Γnm(θ) = Re Σ_k g[k+1] e^{ikθ}, for
+# Γnm = (x - i m s) e^{imθ} T_n(x) + (x + i n s) e^{-inθ} T_m(x): row index n
+# pairs with T_n, column m carries the phase. The two-sided coefficients c_k
+# (|k| ≤ 2N-1) are folded onto k ≥ 0 by g_k = c_k + conj(c_{-k}).
+function _kubo_bastin_coefficients(M::AbstractMatrix)
+    N = size(M, 1)
+    D, P, Pm = _diagonal_sums(M)
+    d(i) = abs(i) <= N - 1 ? D[i+N] : zero(ComplexF64)
+    p(i) = 0 <= i <= 2N - 2 ? P[i+1] : zero(ComplexF64)
+    pm(i) = 0 <= i <= 2N - 2 ? Pm[i+1] : zero(ComplexF64)
+    pn(i) = i * p(i) - pm(i)
+    c(k) =
+        (
+            (3 - k) * d(k - 1) +
+            (3 + k) * d(k + 1) +
+            p(k - 1) - pm(k - 1) +
+            p(k + 1) +
+            pm(k + 1) +
+            p(1 - k) +
+            pn(1 - k) +
+            p(-k - 1) - pn(-k - 1)
+        ) / 4
+    g = Vector{ComplexF64}(undef, 2N)
+    g[1] = c(0)
+    for k = 1:(2N-1)
+        g[k+1] = c(k) + conj(c(-k))
+    end
+    return g
+end
+
+const NODE_BLOCK = 128
+
+# Re Σ_k g[k+1] e^{ikθ_j} at every node, by Horner in z = e^{iθ} (|z| = 1).
+# Coefficient loop outside, nodes inside on split real/imaginary vectors so the
+# inner loop vectorizes; node blocks keep the four work vectors in cache.
+function _fourier_series_real(g::Vector{ComplexF64}, θ::Vector{Float64})
+    n = length(θ)
+    zr = cos.(θ)
+    zi = sin.(θ)
+    ar = zeros(n)
+    ai = zeros(n)
+    for lo = 1:NODE_BLOCK:n
+        hi = min(lo + NODE_BLOCK - 1, n)
+        for k = lastindex(g):-1:1
+            gr, gi = reim(g[k])
+            @inbounds @simd for j = lo:hi
+                r = muladd(ar[j], zr[j], muladd(-ai[j], zi[j], gr))
+                ai[j] = muladd(ar[j], zi[j], muladd(ai[j], zr[j], gi))
+                ar[j] = r
+            end
+        end
+    end
+    return ar
+end
+
+"""
+    KuboBastinResponse
+
+Kubo–Bastin node response of one conductivity moment table, reduced once so
+that [`kubo_bastin_cond`](@ref) can be evaluated at any number of Fermi
+energies and temperatures at O(nodes · NC) each. Build it with
+[`kubo_bastin_response`](@ref).
+
+Fields: `g`, the 2NC complex Fourier coefficients with
+`Re Σ_nm Γnm(x) μ̃nm = Re Σ_k g[k+1] e^{ikθ}` (x = cos θ, k = 0, …, 2NC-1, μ̃
+the kernel- and hn-improved moments); `a`, `b`, the rescaling of H; `NH`, the
+Hilbert-space dimension D. The coefficients are tied to one `NC` and one
+kernel; store the moments, not the response.
+"""
+struct KuboBastinResponse
+    g::Vector{ComplexF64}
+    a::Float64
+    b::Float64
+    NH::Int
+end
+
+nc(r::KuboBastinResponse) = length(r.g) ÷ 2
+
+Base.show(io::IO, r::KuboBastinResponse) =
+    print(io, "KuboBastinResponse(NC=$(nc(r)), NH=$(r.NH), a=$(r.a), b=$(r.b))")
+
+function _kubo_bastin_response(
+    mu2D,
+    a::Real,
+    b::Real,
+    NH::Integer,
+    kernel,
+    NC::Integer,
+    caller,
+)
+    a > 0 || throw(ArgumentError("$caller: a must be positive."))
+    NH > 0 || throw(ArgumentError("$caller: NH must be positive."))
+    NC_max = min(size(mu2D, 1), size(mu2D, 2))
+    if NC > NC_max
+        @warn "NC=$(NC) exceeds the number of moments; decreased to $(NC_max)."
+    end
+    NC = min(NC, NC_max)
+    NC > 0 || throw(ArgumentError("$caller: NC must be positive."))
+    μtilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
+    return KuboBastinResponse(_kubo_bastin_coefficients(μtilde), a, b, NH)
+end
+
+"""
+    kubo_bastin_response(mu2D, a; b=0.0, NH, kernel=JacksonKernel, NC=size(mu2D, 1))
+
+Reduce the 2D moments `mu2D` (as for [`kubo_bastin_cond`](@ref)) to a
+[`KuboBastinResponse`](@ref): one O(NC²) pass over the kernel- and
+hn-improved table, after which `kubo_bastin_cond(r, Ef; area, beta)` costs
+O(nodes · NC) per call. Build it once for a sweep over `Ef` or `beta`. `NC`
+larger than the table is reduced to the table size with a warning. GPU moment
+matrices are transferred to the host.
+"""
+kubo_bastin_response(
+    mu2D,
+    a::Real;
+    b::Real = 0.0,
+    NH::Integer,
+    kernel = JacksonKernel,
+    NC::Int64 = size(mu2D, 1),
+) = _kubo_bastin_response(mu2D, a, b, NH, kernel, NC, "kubo_bastin_response")
+
 """
     kubo_bastin_cond(mu2D, a, Ef; b=0.0, NH, area, beta=Inf, kernel=JacksonKernel,
                      NC=size(mu2D, 1), quad_N=8*NC, edge_cutoff=1e-3)
+    kubo_bastin_cond(r::KuboBastinResponse, Ef; area, beta=Inf, quad_N=8*NC,
+                     edge_cutoff=1e-3)
 
 DC conductivity σ_αβ(Ef) from the Kubo–Bastin formula, **in units of e²/h**
 (for a two-dimensional sample; see the dimension note below).
@@ -93,13 +238,19 @@ throws an `ArgumentError`. Further breakpoints at θ = θ_c·2^k from each
 retained band edge (θ_c = arccos(1 - `edge_cutoff`), k = 1, 2, … while
 θ_c·2^k < 1) resolve the 1/sin³θ growth near the cutoff. Each panel gets
 `quad_N` nodes per π of θ, and at least 16; the Γ contraction is a
-trigonometric polynomial of degree ≤ 2NC in θ, which the default
+trigonometric polynomial of degree ≤ 2NC - 1 in θ, which the default
 `quad_N = 8NC` resolves with a wide margin (for small `NC` the 16-node floor
 sets the count). The range |x| ≥ 1 - `edge_cutoff` near the band edges is
 excluded; with `edge_cutoff = 0` the integrand is in general not integrable
-at x = ±1 and the result is not meaningful. The node × moment contraction
-runs as BLAS-3 products in node chunks, at cost O(nodes · NC²). GPU moment
-matrices are transferred to the host for this reconstruction.
+at x = ±1 and the result is not meaningful.
+
+The Γ contraction is reduced once, in O(NC²), to the 2NC Fourier coefficients
+of that trigonometric polynomial (sums along the diagonals and anti-diagonals
+of μ̃), and each call evaluates the series at the nodes at O(nodes · NC). The
+raw-moment method repeats that reduction on every call; for a sweep over `Ef`
+or `beta`, build [`kubo_bastin_response`](@ref) once and call the second
+method, which takes `a`, `b`, `NH` and the kernel from the response. GPU
+moment matrices are transferred to the host for this reconstruction.
 
 Arguments: `a`, `b` — rescaling of H; `Ef` — Fermi energy (physical units);
 `NH` — Hilbert-space dimension D; `area` — sample area A, in the same length
@@ -129,20 +280,31 @@ function kubo_bastin_cond(
     quad_N::Int64 = 8*NC,
     edge_cutoff::Real = 1e-3,
 )
-    a > 0 || throw(ArgumentError("kubo_bastin_cond: a must be positive."))
+    r = _kubo_bastin_response(mu2D, a, b, NH, kernel, NC, "kubo_bastin_cond")
+    return kubo_bastin_cond(
+        r,
+        Ef;
+        area = area,
+        beta = beta,
+        quad_N = quad_N,
+        edge_cutoff = edge_cutoff,
+    )
+end
+
+function kubo_bastin_cond(
+    r::KuboBastinResponse,
+    Ef::Real;
+    area::Real,
+    beta::Real = Inf,
+    quad_N::Int64 = 8 * nc(r),
+    edge_cutoff::Real = 1e-3,
+)
     area > 0 || throw(ArgumentError("kubo_bastin_cond: area must be positive."))
-    NH > 0 || throw(ArgumentError("kubo_bastin_cond: NH must be positive."))
     quad_N > 0 || throw(ArgumentError("kubo_bastin_cond: quad_N must be positive."))
     beta >= 0 || throw(ArgumentError("kubo_bastin_cond: beta must be nonnegative."))
     0 <= edge_cutoff < 1 ||
         throw(ArgumentError("kubo_bastin_cond: edge_cutoff must be in [0, 1)."))
-
-    NC_max = min(size(mu2D, 1), size(mu2D, 2))
-    if NC > NC_max
-        @warn "NC=$(NC) exceeds the number of moments; decreased to $(NC_max)."
-    end
-    NC = min(NC, NC_max)
-    μtilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
+    a = r.a
 
     # in θ = acos x the measure dx/(1-x²)² is dθ/sin³θ; the weights carry f.
     # 1/sin³θ is not a trigonometric polynomial: geometric panels at
@@ -156,7 +318,7 @@ function kubo_bastin_cond(
     end
     βa = Float64(beta) * Float64(a)
     nodes, weights = fermi_theta_quadrature(
-        (Ef - b) / a,
+        (Ef - r.b) / a,
         βa,
         θmin,
         π - θmin,
@@ -165,28 +327,8 @@ function kubo_bastin_cond(
     )
     isempty(nodes) && return 0.0
     φ = @. weights / sin(nodes)^3
-
-    # Γnm(x) = (x - i m s)e^{imθ} T_n(x) + (x + i n s)e^{-inθ} T_m(x) factorizes
-    # in n and m, so the (node × moment) contraction is two GEMMs per chunk:
-    #   Σ_k φ_k Σ_nm μ̃[n,m] Γnm(x_k) = Σ_k φ_k [(μ̃ᵀC)ᵀ⋅WM + (μ̃C)ᵀ⋅WN]_k
-    ns = 0:(NC-1)
-    acc = zero(dt_cplx)
-    chunk = max(1, min(length(nodes), cld(1_000_000, NC)))  # bound workspace to ~16 MB/matrix
-    for lo = 1:chunk:length(nodes)
-        hi = min(lo + chunk - 1, length(nodes))
-        θ = transpose(view(nodes, lo:hi))
-        φs = transpose(view(φ, lo:hi))
-        xs = cos.(θ)
-        s = sin.(θ)
-        C = cos.(ns .* θ)                      # NC × K: T_n(x_k)
-        E = cis.(ns .* θ)                      # NC × K: e^{inθ_k}
-        WM = @. (xs - im * ns * s) * E
-        WN = @. (xs + im * ns * s) * conj(E)
-        U = transpose(μtilde) * C              # U[m,k] = Σ_n μ̃[n,m] T_n(x_k)
-        V = μtilde * C                         # V[n,k] = Σ_m μ̃[n,m] T_m(x_k)
-        acc += sum(φs .* (U .* WM)) + sum(φs .* (V .* WN))
-    end
-    return -2 * NH / (area * a^2) * real(acc)
+    acc = sum(φ .* _fourier_series_real(r.g, nodes))
+    return -2 * r.NH / (area * a^2) * acc
 end
 
 d_dc_cond(μ, a::Real, E::Real; kwargs...) = d_dc_cond(μ, a, [E]; kwargs...)

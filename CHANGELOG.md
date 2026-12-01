@@ -62,6 +62,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bdg_restore!` is all-or-nothing: a checkpoint that fails validation or
   conversion leaves the operator unchanged, and a non-finite saved μ throws.
   The restart warning reports a differing μ.
+- Kubo–Bastin and Kubo–Greenwood reconstruction (`kubo_bastin_cond`,
+  `transport_distribution`, `transport_integrals`, `thermoelectric`) now
+  costs O(nodes · NC) per evaluation after one O(NC²) reduction of the
+  moments, instead of O(nodes · NC²).
 
 ### Removed
 
@@ -70,6 +74,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `KuboBastinResponse` (`kubo_bastin_response`) and `TransportResponse`
+  (`transport_response`): a conductivity moment table reduced once to the
+  Fourier or Chebyshev coefficients of its node contraction, for sweeps of
+  `kubo_bastin_cond`, `transport_distribution`, `transport_integrals` and
+  `thermoelectric` over Fermi energy, chemical potential and temperature.
 - `CurrentMoments`, `current_moments`, and the typed `optical_cond` API, which
   accepts physical energies and returns two-dimensional conductivity in
   `e^2/h`.

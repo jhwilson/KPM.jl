@@ -807,3 +807,109 @@ end
         )
     end
 end
+
+# transport_distribution before the node-response reduction: per-node GEMM
+# contraction of the prepared table (verbatim), same masking and prefactor.
+function _kg_old_distribution(mu, a, E; b, NH, volume, g_J = 1.0, edge_cutoff = 1e-3)
+    NC = size(mu, 1)
+    mu_tilde = KPM.mu2D_apply_kernel_and_h(mu, NC, KPM.JacksonKernel)
+    x = Float64.((E .- b) ./ a)
+    sigma = zeros(Float64, length(x))
+    inside = findall(abs.(x) .< 1 - edge_cutoff)
+    xi = x[inside]
+    contractions = zeros(Float64, length(xi))
+    ns = 0:(NC-1)
+    chunk = max(1, min(length(xi), cld(1_000_000, NC)))
+    for lo = 1:chunk:length(xi)
+        hi = min(lo + chunk - 1, length(xi))
+        xs = transpose(view(xi, lo:hi))
+        theta = acos.(xs)
+        C = cos.(ns .* theta)
+        U = mu_tilde * C
+        contractions[lo:hi] .= vec(real.(sum(C .* U; dims = 1)))
+    end
+    sigma[inside] .= @. -(2 * g_J * NH) * contractions / (volume * a^2 * (1 - xi^2))
+    return sigma, mu_tilde
+end
+
+@testset "node response: Kubo–Greenwood series vs the GEMM contraction" begin
+    # per-energy tolerance 1e-13 S on the contraction, S = NC Σ|μ̃|
+    function paired(mu, a, b, NH, E)
+        kw = (; b = b, NH = NH, volume = vol, g_J = gJ)
+        new = KPM.transport_distribution(mu, a, E; kw...)
+        old, μt = _kg_old_distribution(mu, a, E; kw...)
+        S = size(mu, 1) * sum(abs, μt)
+        x = (E .- b) ./ a
+        pref = @. 2 * gJ * NH / (vol * a^2 * (1 - x^2))
+        Δ = abs.(new - old)
+        big = abs.(old) .> 1e-3 * maximum(abs, old)
+        return maximum(Δ ./ (S .* pref)), maximum(Δ[big] ./ abs.(old[big]))
+    end
+    E = b .+ a .* range(-0.995, 0.995; length = 301)
+    worst = 0.0
+    for NC_p in (256, 1024)
+        ratio, _ = paired(randn(Xoshiro(NC_p), ComplexF64, NC_p, NC_p), a, b, N, E)
+        @test ratio <= 1e-13
+        worst = max(worst, ratio)
+    end
+    @info "Kubo–Greenwood dense random" max_ratio_S = worst
+    ratio, rel = paired(exact_mu2D(H, J, a, b, 256), a, b, N, E)
+    @test ratio <= 1e-13
+    # relative difference only where |σ| > 1e-3 max|σ|
+    @info "Kubo–Greenwood exact moments NC=256" max_ratio_S = ratio max_rel = rel
+    ratio, _ = paired(ComplexF32.(randn(Xoshiro(2), ComplexF64, 48, 48)), a, b, N, E)
+    @test ratio <= 1e-13
+    @info "Kubo–Greenwood ComplexF32 moments" max_ratio_S = ratio
+end
+
+@testset "node response: TransportResponse reuse and typed construction" begin
+    kw = (; b = b, NH = N, volume = vol, g_J = gJ)
+    resp = KPM.transport_response(mu2D, a; b = b, NH = N)
+    @test resp isa KPM.TransportResponse
+    @test length(resp.q) == 2NC - 1 && (resp.a, resp.b, resp.NH) == (a, b, N)
+    @test KPM.transport_distribution(resp, E_test; volume = vol, g_J = gJ) ==
+          KPM.transport_distribution(mu2D, a, E_test; kw...)
+    @test KPM.transport_distribution(resp, E_test[2]; volume = vol, g_J = gJ) ==
+          KPM.transport_distribution(mu2D, a, E_test[2]; kw...)
+    Logging.with_logger(Logging.NullLogger()) do
+        for mu_chem in (b - 0.3a, b + 0.1a), beta in (4.0, 12.0)
+            ti_new =
+                KPM.transport_integrals(resp, mu_chem; beta, volume = vol, g_J = gJ)
+            @test ti_new == KPM.transport_integrals(mu2D, a, mu_chem; beta, kw...)
+            t_new = KPM.thermoelectric(resp, mu_chem; beta, volume = vol, g_J = gJ)
+            t_old = KPM.thermoelectric(mu2D, a, mu_chem; beta, kw...)
+            @test all(
+                getfield(t_new, f) === getfield(t_old, f) for
+                f in fieldnames(KPM.ThermoelectricResult)
+            )
+        end
+    end
+    @test length(KPM.transport_response(mu2D, a; b = b, NH = N, NC = 20).q) == 39
+    @test KPM.transport_response(mu2D, a; b = b, NH = N, NC = 100).q == resp.q
+
+    m = KPM.ConductivityMoments(mu2D, a, b, N, 1)
+    rm = KPM.transport_response(m)
+    @test rm.q == resp.q && (rm.a, rm.b, rm.NH) == (resp.a, resp.b, resp.NH)
+    @test KPM.transport_distribution(rm, E_test; volume = vol) ==
+          KPM.transport_distribution(m, E_test; volume = vol)
+    @test_throws ArgumentError KPM.transport_response(m; b = 0.0)
+    @test_throws ArgumentError KPM.transport_response(m; NH = 3)
+    @test_throws ArgumentError KPM.transport_response(mu2D, -a; NH = N)
+    @test_throws ArgumentError KPM.transport_response(mu2D, a; NH = N, NC = 0)
+    @test_throws ArgumentError KPM.transport_distribution(resp, [Inf]; volume = vol)
+    @test_throws ArgumentError KPM.transport_integrals(
+        resp,
+        b;
+        beta = Inf,
+        volume = vol,
+    )
+
+    for N1 in (1, 2)
+        mu1 = randn(Xoshiro(N1), ComplexF64, N1, N1)
+        r1 = KPM.transport_response(mu1, a; b = b, NH = N)
+        @test length(r1.q) == 2N1 - 1
+        s1 = KPM.transport_distribution(r1, E_test; volume = vol)
+        s1_old, _ = _kg_old_distribution(mu1, a, E_test; b = b, NH = N, volume = vol)
+        @test s1 ≈ s1_old rtol = 1e-12
+    end
+end
