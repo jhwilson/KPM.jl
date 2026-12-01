@@ -48,9 +48,6 @@ fermiFunctions(; E_f, beta) = fermiFunctions(Float64(E_f), Float64(beta))
 # (f < 5e-18) is dropped; βa = 0 is the constant occupation 1/2.
 # `extra_breaks` adds caller breakpoints (e.g. for a non-polynomial g); those
 # outside the integrated interval are ignored.
-# `stable_argument = true` evaluates βa (cos θ - xF) without cancellation (see
-# `_cos_minus`); the default keeps the plain form its existing callers were
-# validated with, bit for bit.
 const FERMI_PANEL_OFFSETS = (-40, -10, -3, 0, 3, 10)
 const FERMI_PANEL_MIN_NODES = 16
 
@@ -61,7 +58,6 @@ function fermi_theta_quadrature(
     θhi::Real,
     nodes_per_π::Integer;
     extra_breaks = (),
-    stable_argument::Bool = false,
 )
     θof(x) = acos(clamp(x, -1.0, 1.0))
     θ = Float64[]
@@ -81,23 +77,10 @@ function fermi_theta_quadrature(
     end
     if iszero(βa)
         w ./= 2
-    elseif isfinite(βa) && stable_argument
-        θF = θof(xF)
-        w .*= @. 1 / (exp(βa * _cos_minus(θ, xF, θF)) + 1)
     elseif isfinite(βa)
         w .*= @. 1 / (exp(βa * (cos(θ) - xF)) + 1)
     end
     return θ, w
-end
-
-# cos θ - xF with θF = acos(xF). Near θ = θF, and near a band edge when
-# |xF| ≥ 1, the plain difference cancels to an absolute error ~eps, which a
-# cold edge (βa ≳ 1e8) amplifies; the product forms do not subtract (for
-# interior xF they use the rounded θF, an O(eps) shift of the Fermi level).
-function _cos_minus(θ, xF, θF)
-    xF >= 1 && return -2 * sin(θ / 2)^2 - (xF - 1)
-    xF <= -1 && return 2 * cos(θ / 2)^2 - (1 + xF)
-    return -2 * sin((θ + θF) / 2) * sin((θ - θF) / 2)
 end
 
 """

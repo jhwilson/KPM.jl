@@ -127,9 +127,18 @@ with `F = (f_P - f_Q) / (omega + E_P - E_Q + i eta)`, at cost `O(Np^2)` and no
 `Np × Np` allocation.
 
 For `eta == 0`, which requires `omega == 0` and finite `beta`, it is the
-`Np → ∞` limit of the same node sum with the Fermi divided difference
-`f[E, E'] = (f(E) - f(E')) / (E - E')`, evaluated exactly for the truncated
-polynomial: with the anti-diagonal sums `P_p` of [`TwoEnergyNodes`](@ref),
+continuum double integral of the kernel-improved polynomial against the Fermi
+divided difference `f[E, E'] = (f(E) - f(E')) / (E - E')`,
+
+    Pi = (g_J NH / volume) int int dE dE' rho(E, E') f[E, E'],
+
+where, with `x = (E - b)/a` and `y = (E' - b)/a`,
+
+    rho(E, E') = sum_{n,m} mu_tilde[n+1,m+1] T_n(x) T_m(y)
+                 / (pi^2 a^2 sqrt(1 - x^2) sqrt(1 - y^2)).
+
+It is evaluated in closed form through the anti-diagonal sums `P_p` of
+[`TwoEnergyNodes`](@ref):
 
     Pi = (g_J NH / (volume a)) sum_{p=0}^{2NC-2} S_p P_p,
     S_0 = (g(1) - g(-1)) / 2,  S_1 = (g(1) + g(-1)) / 2 - c_0,
@@ -138,15 +147,27 @@ polynomial: with the anti-diagonal sums `P_p` of [`TwoEnergyNodes`](@ref),
 where `g(x) = f(a x + b)` and `c_k = (h_k/pi) int_0^pi g(cos t) cos(k t) dt`
 (`h_0 = 1`, `h_k = 2`) are its undamped Chebyshev coefficients. The result does
 not depend on `Np` or `Gamma`. The `c_k` come from a Fermi-adapted
-Gauss--Legendre rule in `t`, doubled until every `S_p` changes by at most
-`tol = max(1e-13, 2 NC eps)` (`1e-13` up to `NC ≈ 225`; above that the
-rounding floor of the sums, which grows like `NC eps`), so the absolute error
-of `Pi` is about `tol g_J NH sum|P_p| / (volume a)` or less; it throws if six
-doublings do not reach that. The cost is `O(NC × quadrature nodes)`, roughly
-`O(NC^2)`. `Ef` may lie outside the band. Behaviour change: the former node
-sum replaced the divided difference by the midpoint derivative for node pairs
-with `|E_P - E_Q| < 1e-8 max(a, 1)`, which for `a ≲ 1e-8` covered every pair;
-the exact divided difference of the polynomial is used now.
+Gauss--Legendre rule in `t` whose panels are all refined (orders doubled)
+until every `S_p` changes by at most `tol = max(1e-13, 2 NC eps)` (`1e-13` up
+to `NC ≈ 225`, then the rounding floor of the sums); it throws if six
+doublings do not reach that. The edge occupations `g(±1)` use the distances
+`b + a - Ef` and `Ef - b + a` formed from the inputs without intermediate
+rounding. The static case requires `beta * a <= 1e13` and throws an
+`ArgumentError` above it: a contract bound kept below the point where the
+Fermi edge becomes narrower than double precision resolves in `(E - b)/a` near
+a band edge (at `1e13` it still spans ~1e3 ulp). Within it the `S_p` were
+measured within `tol` of 200-bit references for `NC` up to 1024 with `Ef`
+inside the band, at and a few ulp from its edges, and outside it, so the
+absolute error of `Pi` is about `tol g_J NH sum|mu_tilde| / (volume a)`, with
+`mu_tilde` the kernel- and `h_n`-improved moment table (the `P_p` are plain
+sums, so cancellation inside them is measured against `sum|mu_tilde|`). The
+cost is `O(NC × quadrature nodes)`, roughly `O(NC^2)`.
+
+Behaviour change: the former node sum sampled `f` on the nodes and replaced
+the divided difference by the midpoint derivative on a strip
+`|E_P - E_Q| < 1e-8 max(a, 1)` of fixed width; neither survives here, so it
+differs from the former result even as `Np → ∞` when the thermal width is
+comparable to that strip, and for `a ≲ 1e-8` the strip covered every pair.
 """
 function two_energy_response(
     nodes::TwoEnergyNodes;
@@ -157,12 +178,6 @@ function two_energy_response(
     volume::Real,
     g_J::Real = 1.0,
 )
-    Np = length(nodes.x)
-    size(nodes.Gamma) == (Np, Np) || throw(
-        ArgumentError(
-            "two_energy_response: Gamma size $(size(nodes.Gamma)) does not match $Np nodes",
-        ),
-    )
     beta_f, eta_f, omega_f = Float64(beta), Float64(eta), Float64(omega)
     _check_two_energy_arguments(beta_f, eta_f, omega_f, volume)
     eta_f == 0 && return _two_energy_static(
@@ -174,6 +189,12 @@ function two_energy_response(
         Float64(Ef),
         volume,
         g_J,
+    )
+    Np = length(nodes.x)
+    size(nodes.Gamma) == (Np, Np) || throw(
+        ArgumentError(
+            "two_energy_response: Gamma size $(size(nodes.Gamma)) does not match $Np nodes",
+        ),
     )
 
     fermi = fermiFunctions(Float64(Ef), beta_f)
@@ -231,11 +252,8 @@ function _two_energy_static(
     volume::Real,
     g_J::Real,
 )
-    βa = beta * a
-    isfinite(βa) || throw(
-        ArgumentError("two_energy_response: the static case needs a finite beta*a (got $βa)"),
-    )
-    S = _static_tails((Ef - b) / a, βa, (length(P) + 1) ÷ 2)
+    βa = _check_static_resolution(beta, a)
+    S = _static_tails(_fermi_edges(Ef, a, b)..., βa, (length(P) + 1) ÷ 2)
     acc = zero(ComplexF64)
     @inbounds for i in eachindex(P, S)
         acc += S[i] * P[i]
@@ -243,30 +261,116 @@ function _two_energy_static(
     return ComplexF64(g_J * NH / (volume * a) * acc)
 end
 
+# Contract bound on βa: at 1e13 the thermal width is still ~1e3 ulp of
+# (E - b)/a at a band edge. Every S_p stayed within tolerance of 200-bit
+# references at interior, exact-edge, and few-ulp-from-edge Ef up to βa = 1e13
+# for NC ≤ 1024, 1e15 for NC ≤ 256, and 1e20 for NC ≤ 31.
+const STATIC_MAX_BETA_A = 1e13
+
+function _check_static_resolution(beta, a)
+    βa = Float64(beta) * Float64(a)
+    βa <= STATIC_MAX_BETA_A || throw(
+        ArgumentError(
+            "two_energy_response: the static case needs beta*a <= $STATIC_MAX_BETA_A " *
+            "(got $βa); the Fermi edge is then narrower than double precision " *
+            "resolves in (E - b)/a",
+        ),
+    )
+    return βa
+end
+
+# x + y + z with one final rounding (error-free two-sums), so that a band-edge
+# distance such as Ef - b + a keeps its relative accuracy.
+function _sum3(x::Float64, y::Float64, z::Float64)
+    s = x + y
+    t = s - x
+    e1 = (x - (s - t)) + (y - t)
+    u = s + z
+    v = u - s
+    e2 = (s - (u - v)) + (z - v)
+    return u + (e1 + e2)
+end
+
+# Rescaled Fermi level xF = (Ef - b)/a and its distances to the band edges,
+# e_plus = 1 - xF and e_minus = 1 + xF, formed from the physical inputs: the
+# rounding of xF itself would shift a cold edge by eps in thermal units.
+function _fermi_edges(Ef::Float64, a::Float64, b::Float64)
+    return (Ef - b) / a, _sum3(b, a, -Ef) / a, _sum3(Ef, -b, a) / a
+end
+
+# θ = acos(xF + m/βa), placed through the distance to the nearer band edge so
+# that the thermal breakpoints of a cold edge do not round onto the edge.
+function _fermi_angle(m, e_plus, e_minus, βa)
+    d_minus = e_minus + m / βa
+    d_plus = e_plus - m / βa
+    d_minus <= 0 && return Float64(π)
+    d_plus <= 0 && return 0.0
+    d_minus <= d_plus && return π - 2 * asin(min(1.0, sqrt(d_minus / 2)))
+    return 2 * asin(min(1.0, sqrt(d_plus / 2)))
+end
+
+# βa (cos θ - xF) without the cancellation of cos θ - xF near θF or, when
+# |xF| ≥ 1, near the band edge.
+function _thermal_argument(θ, e_plus, e_minus, θF, βa)
+    e_plus <= 0 && return βa * (e_plus - 2 * sin(θ / 2)^2)
+    e_minus <= 0 && return βa * (2 * cos(θ / 2)^2 - e_minus)
+    return -2βa * sin((θ + θF) / 2) * sin((θ - θF) / 2)
+end
+
+# Composite Gauss–Legendre rule on [0, π] whose weights carry the occupation
+# g(cos θ) = 1/(exp(βa (cos θ - xF)) + 1). Panels break at x = xF + m/βa
+# (FERMI_PANEL_OFFSETS) and drop x > xF + 40/βa (g < 5e-18); panel k has
+# `orders[k]` nodes.
+function _static_fermi_rule(breaks, orders, e_plus, e_minus, θF, βa)
+    θ = Float64[]
+    w = Float64[]
+    for k in eachindex(orders)
+        t1, t2 = breaks[k], breaks[k+1]
+        s, v = gausslegendre(orders[k])
+        append!(θ, (t1 + t2) / 2 .+ (t2 - t1) / 2 .* s)
+        append!(w, (t2 - t1) / 2 .* v)
+    end
+    w .*= @. 1 / (exp(_thermal_argument(θ, e_plus, e_minus, θF, βa)) + 1)
+    return θ, w
+end
+
 const STATIC_TAIL_MAX_DOUBLINGS = 6
 
 # S[p+1] = S_p for p = 0 … 2NC-2: the static kernel K_nm = S_{n+m} of
 # g(x) = 1/(exp(βa (x - xF)) + 1). Each S_p is an endpoint value minus a finite
 # parity sum of the c_k, so coefficient errors add with coefficient one and
-# are never amplified. The θ rule starts at two nodes per π per coefficient
-# and doubles until no S_p moves by more than `atol`; the default tracks the
+# are never amplified. Panel orders start at two nodes per π per coefficient
+# (at least FERMI_PANEL_MIN_NODES) and every level doubles every panel's
+# order, so agreement between levels bounds the coarser level's error; it
+# stops when no S_p moves by more than `atol`, whose default tracks the
 # rounding floor of the sums, ~NC eps (measured 1e-13 at NC = 1024).
 function _static_tails(
     xF::Float64,
+    e_plus::Float64,
+    e_minus::Float64,
     βa::Float64,
     NC::Int;
     atol::Float64 = max(1e-13, 2NC * eps()),
     max_doublings::Int = STATIC_TAIL_MAX_DOUBLINGS,
 )
-    g_plus = 1 / (exp(βa * (1 - xF)) + 1)
-    g_minus = 1 / (exp(-βa * (1 + xF)) + 1)
+    g_plus = 1 / (exp(βa * e_plus) + 1)
+    g_minus = 1 / (exp(-βa * e_minus) + 1)
+    θF = _fermi_angle(0, e_plus, e_minus, βa)
+    lo = _fermi_angle(40, e_plus, e_minus, βa)
+    breaks = [lo, Float64(π)]
+    append!(breaks, (_fermi_angle(m, e_plus, e_minus, βa) for m in FERMI_PANEL_OFFSETS))
+    unique!(sort!(filter!(t -> lo <= t <= π, breaks)))
+    nodes_per_π = 2 * (2NC - 2)
+    orders = [
+        max(FERMI_PANEL_MIN_NODES, ceil(Int, nodes_per_π * (breaks[k+1] - breaks[k]) / π)) for
+        k = 1:(length(breaks)-1)
+    ]
     c = Vector{Float64}(undef, 2NC - 2)
     S = Vector{Float64}(undef, 2NC - 1)
     S_prev = similar(S)
-    nodes_per_π = 2 * length(c)
     change = Inf
     for level = 0:max_doublings
-        θ, w = fermi_theta_quadrature(xF, βa, 0.0, π, nodes_per_π; stable_argument = true)
+        θ, w = _static_fermi_rule(breaks, orders, e_plus, e_minus, θF, βa)
         _cosine_coefficients!(c, θ, w)
         S[1] = (g_plus - g_minus) / 2
         S[2] = (g_plus + g_minus) / 2 - c[1]
@@ -281,13 +385,13 @@ function _static_tails(
             change <= atol && return S
         end
         S, S_prev = S_prev, S
-        nodes_per_π *= 2
+        orders .*= 2
     end
     error(
         "two_energy_response: the static Fermi coefficients did not converge; " *
-        "after $max_doublings doublings ($(nodes_per_π ÷ 2) nodes per π) the tails " *
-        "S_p still changed by $change > $atol (NC = $NC, beta*a = $βa, " *
-        "(Ef - b)/a = $xF). Rounding at very large NC or an extreme beta*a can do this.",
+        "after $max_doublings doublings of every panel the tails S_p still changed " *
+        "by $change > $atol (NC = $NC, beta*a = $βa, (Ef - b)/a = $xF). Rounding " *
+        "at very large NC can do this.",
     )
 end
 
@@ -337,13 +441,14 @@ power of `1-x^2`. There is also no `a` or `a^2` Jacobian: the two spectral
 `1/a` factors cancel the two physical-energy measures `dE = a dx` exactly.
 
 When `eta == 0`, only the static finite-temperature case (`omega == 0` and
-finite `beta`) is defined. It is the exact Fermi divided difference integrated
-against the truncated polynomial, the `Np → ∞` limit of the node sum, and does
-not depend on `Np`; the formula is on the [`TwoEnergyNodes`](@ref) method.
+finite `beta <= 1e13 / a`) is defined. It is the continuum double integral of
+the truncated, kernel-improved polynomial against the Fermi divided
+difference, does not depend on `Np`, and is documented with its accuracy on
+the [`TwoEnergyNodes`](@ref) method.
 
-The result carries `[J]^2 / volume` in the caller's units. The primary use is
-BdG response, where the Fermi level is normally `Ef = 0` because the chemical
-potential is already included in `H_BdG`.
+The result carries `[J]^2 / (energy × volume)` in the caller's units. The
+primary use is BdG response, where the Fermi level is normally `Ef = 0`
+because the chemical potential is already included in `H_BdG`.
 
 This method is `two_energy_response(two_energy_nodes(mu2D, a; b, NH, kernel,
 NC, Np); beta, eta, omega, Ef, volume, g_J)`, evaluated in double precision.
@@ -371,6 +476,7 @@ function two_energy_response(
     # reject bad reconstruction arguments before the O(Np NC^2) contraction
     _check_two_energy_arguments(Float64(beta), Float64(eta), Float64(omega), volume)
     if Float64(eta) == 0
+        _check_static_resolution(beta, a)
         mu_tilde = _two_energy_moments(mu2D, a, NH, kernel, NC, Np)
         return _two_energy_static(
             _antidiagonal_sums(mu_tilde),
@@ -828,8 +934,9 @@ under the documented continuum/paramagnetic-only definition. Choose `q`
 perpendicular to `dir`, typically `q_y = 2pi/L_y` for an `x` current, and
 scan several commensurate wavevectors for extrapolation. Choose `eta` between
 the finite-size level spacing and the gap, and as a resolution rule use
-`eta >= 5*a_common*pi/NC`. Vertices are always built from the unrescaled
-assembled hopping.
+`eta >= 5*a_common*pi/NC`. `eta = 0` uses the static two-energy response and
+requires `beta * a_common <= 1e13`, checked before any moments. Vertices are
+always built from the unrescaled assembled hopping.
 
 All returned responses carry the prefactor `g_J * 2N / volume`, and `g_J`
 depends on the Nambu layout, which the package does not infer. In the reduced
@@ -972,6 +1079,7 @@ function superfluid_stiffness(
     rh_sc = rescale(op; eps = Float64(rescale_eps))
     rh_n = rescale(op_n; eps = Float64(rescale_eps))
     a_common = max(rh_sc.a, rh_n.a)
+    Float64(eta) == 0 && _check_static_resolution(beta, a_common)
     # Scale estimation runs on the host (deterministic, one-time); the moment
     # recurrences run wherever the active device puts the assembled operator.
     # A non-device-assemblable operator throws rather than mix residences.

@@ -3,6 +3,7 @@ using Test
 using LinearAlgebra
 using SparseArrays
 using Random
+using QuadGK
 using KPM
 
 isdefined(@__MODULE__, :EDReference) || include("ed_reference.jl")
@@ -564,24 +565,127 @@ kernel_improved(mu, NC) =
     # 45-digit reference from the derivation review: N = 24, βa = 50,
     # xF = 1.07, S_46 = 1.65806490084764e-10; a fixed 4N-per-π rule was off
     # by 1.5e-11
-    @test abs(KPM._static_tails(1.07, 50.0, 24)[47] - 1.65806490084764e-10) < 1e-14
+    S24 = KPM._static_tails(KPM._fermi_edges(1.07, 1.0, 0.0)..., 50.0, 24)
+    @test abs(S24[47] - 1.65806490084764e-10) < 1e-14
+end
 
-    # cos θ - xF keeps relative accuracy at a cold band edge (the plain
-    # difference is off by ~1e-4 here)
-    for (θ, xF) in ((π - 1e-6, -1.0), (π - 3e-7, -1.0 - 1e-13), (1e-6, 1.0), (2e-6, 1.0 + 1e-12))
-        exact = Float64(cos(big(θ)) - big(xF))
-        @test isapprox(KPM._cos_minus(θ, xF, acos(clamp(xF, -1.0, 1.0))), exact; rtol = 1e-12)
+# One moment entry with the identity kernel isolates P_p = 1, so the public
+# response is (g_J NH / (volume a)) S_p.
+function isolated_static(p, NC; a, b, beta, Ef, NH = 1, volume = 1.0, g_J = 1.0)
+    mu = zeros(NC, NC)
+    n, m = min(NC - 1, p), p - min(NC - 1, p)
+    mu[n+1, m+1] = 1 / (KPM.hn(n) * KPM.hn(m))
+    kw = (b = b, beta = beta, eta = 0.0, Ef = Ef, NH = NH, volume = volume, g_J = g_J)
+    raw = KPM.two_energy_response(mu, a; kernel = (k, N) -> 1.0, kw...)
+    nodes = KPM.two_energy_nodes(mu, a; b = b, NH = NH, kernel = (k, N) -> 1.0)
+    @test KPM.two_energy_response(nodes; beta = beta, eta = 0.0, Ef = Ef, volume = volume, g_J = g_J) ==
+          raw
+    return raw * volume * a / (g_J * NH)
+end
+
+@testset "static two-energy response: isolated P_p, edges, resolution guard" begin
+    # P_0, symmetric Fermi level: S_0 = -tanh(βa/2)/2, with the full prefactor
+    a, b = 2.0, -0.3
+    S0 = isolated_static(0, 3; a = a, b = b, beta = 3.5, Ef = b, NH = 3, volume = 2.0, g_J = 0.5)
+    @test abs(S0 - (-tanh(3.5a / 2) / 2)) < 1e-15
+
+    # P_1 and P_2 against direct integrals of g U_{p-1}:
+    # S_p = (g(1) - (-1)^p g(-1))/2 - (1/π) ∫ g(cos θ) U_{p-1}(cos θ) dθ
+    xF, βa = 0.37, 30.0
+    g(θ) = 1 / (exp(βa * (cos(θ) - xF)) + 1)
+    gp, gm = g(0.0), g(π)
+    θF = acos(xF)
+    I0 = quadgk(g, 0, θF, π; rtol = 1e-15, atol = 1e-17)[1] / π
+    I1 = quadgk(θ -> 2cos(θ) * g(θ), 0, θF, π; rtol = 1e-15, atol = 1e-17)[1] / π
+    for (p, ref) in ((1, (gp + gm) / 2 - I0), (2, (gp - gm) / 2 - I1))
+        Sp = isolated_static(p, 3; a = a, b = b, beta = βa / a, Ef = a * xF + b)
+        println("isolated P_$p: S_p=$Sp reference=$ref")
+        @test abs(Sp - ref) < 1e-14
     end
 
-    # refinement contract: an unreachable tolerance throws after the cap
+    # cold lower band edge inside the supported range: Ef = b - a exactly,
+    # βa = 1e10; S_1 = g(-1)/2 - c_0 with c_0 integrated in t = √βa (π - θ)
+    βc = 1e10
+    c0 = quadgk(
+        t -> 1 / (exp(2βc * sin(t / (2sqrt(βc)))^2) + 1),
+        0, 1, 3, 6, 12, 24, 48;
+        rtol = 1e-15,
+    )[1] / (π * sqrt(βc))
+    S1 = isolated_static(1, 2; a = 1.0, b = 0.0, beta = βc, Ef = -1.0)
+    println("cold edge S_1=$S1 reference=$(0.25 - c0)")
+    @test abs(S1 - (0.25 - c0)) < 1e-13
+    # the edge distance is taken from the inputs: with b - a = 0 and Ef = 1e-16,
+    # (Ef - b)/a would round the distance to 1.1e-16
+    S0e = isolated_static(0, 2; a = 1.0, b = 1.0, beta = 1e10, Ef = 1e-16)
+    @test abs(S0e - (-0.5 / (exp(-1e10 * 1e-16) + 1))) < 1e-15
+
+    # panels held at the 16-node minimum must still be refined (reviewer cases,
+    # 70-digit references)
+    for (Ef, beta, NC, ref) in (
+        (-0.9992733714958328, 54691.75995937472, 31, 0.15189520490510135569986),
+        (0.9925480735733742, 5298.661500943369, 11, -0.11277245082296183143419),
+    )
+        Sp = isolated_static(NC, NC; a = 1.0, b = 0.0, beta = beta, Ef = Ef)
+        println("minimum-order panels NC=$NC: S_p=$Sp error=$(abs(Sp - ref))")
+        @test abs(Sp - ref) < 1e-13
+    end
+    # the same first case is still moving after one doubling: a cap of one
+    # doubling throws
+    edges = KPM._fermi_edges(-0.9992733714958328, 1.0, 0.0)
     err = try
-        KPM._static_tails(0.1234, 50.0, 16; atol = 0.0)
+        KPM._static_tails(edges..., 54691.75995937472, 31; max_doublings = 1)
         nothing
     catch e
         e
     end
     @test err isa ErrorException
     @test err !== nothing && occursin("did not converge", err.msg)
+
+    # the static result reads only P, a, b, NH
+    mu = KPM.kpm_2d(
+        STIFFNESS_HN,
+        STIFFNESS_JL,
+        STIFFNESS_JR,
+        16,
+        STIFFNESS_D,
+        STIFFNESS_D;
+        psi_in_l = STIFFNESS_PSI,
+        psi_in_r = STIFFNESS_PSI,
+    )
+    nodes = KPM.two_energy_nodes(mu, STIFFNESS_A0; b = STIFFNESS_B0, NH = STIFFNESS_D)
+    bare = KPM.TwoEnergyNodes(zeros(ComplexF64, 1, 1), [0.0], nodes.P, nodes.a, nodes.b, nodes.NH)
+    kw = (beta = 8.0, eta = 0.0, Ef = 0.15, volume = 1.0)
+    @test KPM.two_energy_response(bare; kw...) == KPM.two_energy_response(nodes; kw...)
+
+    # resolution guard: beta*a = 1e13 is accepted, anything above throws, in
+    # every entry point and before the moments are used
+    @test isfinite(isolated_static(1, 2; a = 1.0, b = 0.0, beta = 1e13, Ef = -1.0))
+    for (a_g, b_g, Ef_g, beta_g) in (
+        (1.0, 0.0, -1.0, 1.0000001e13),
+        (1.0, 0.0, -1.0, 1e18),   # cold exact edge
+        (1.0, 1.0, 1e-16, 1e15),  # endpoint distance below Float64 resolution
+        (1.0, 1.0, 1e-300, 1e300),
+        (2.0, 0.0, 0.0, 1e308),   # beta*a overflows
+    )
+        @test_throws ArgumentError KPM.two_energy_response(
+            zeros(2, 2),
+            a_g;
+            b = b_g,
+            beta = beta_g,
+            eta = 0.0,
+            Ef = Ef_g,
+            NH = 1,
+            volume = 1.0,
+        )
+        nodes_g = KPM.two_energy_nodes(zeros(2, 2), a_g; b = b_g, NH = 1)
+        @test_throws ArgumentError KPM.two_energy_response(
+            nodes_g;
+            beta = beta_g,
+            eta = 0.0,
+            Ef = Ef_g,
+            volume = 1.0,
+        )
+    end
 end
 
 (h4, pos4, disp4) = ring_model(4)
