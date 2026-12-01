@@ -279,8 +279,10 @@ function _check_static_resolution(beta, a)
     return βa
 end
 
-# x + y + z with one final rounding (error-free two-sums), so that a band-edge
-# distance such as Ef - b + a keeps its relative accuracy.
+# x + y + z with the rounding errors of both additions carried in a
+# correction term, so that a band-edge distance such as Ef - b + a keeps its
+# relative accuracy under cancellation. Not correctly rounded in general, and
+# it overflows where an intermediate sum does.
 function _sum3(x::Float64, y::Float64, z::Float64)
     s = x + y
     t = s - x
