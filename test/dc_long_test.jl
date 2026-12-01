@@ -139,6 +139,13 @@ end
     @test c1 ≈ c_avg rtol = 1e-12
     @test c2 ≈ c_avg rtol = 1e-12
 
+    # workspaces sharing memory are refused before any of them is written
+    dcl_ws(; ws...) = KPM.dc_long(Hn, Jg, a, NC_all, NR, N; ws..., kw...)
+    work = fill(7.0 + 0im, N, 2NR, 2)
+    @test_throws ArgumentError dcl_ws(ψr = work, ψall_r = work)
+    @test_throws ArgumentError dcl_ws(ψ0 = view(work, :, :, 1), ψall_r = work)
+    @test all(==(7), work)
+
     @test_throws ArgumentError KPM.dc_long(Hn, Jg, a, [1, 16], NR, N; kw...)
     # a small offset from a large centre survives the conversion to Float64
     bbig = big"18014398509481984.0"

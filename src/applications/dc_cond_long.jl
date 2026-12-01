@@ -50,7 +50,8 @@ averaged result. `verbose ≥ 1` shows a progress bar.
 Workspaces (overwritten): `ψr` (`NH × 2NR × length(NC_all)`) holds the
 accumulated `A_NC [ψ, Jα ψ]`, `ψ0` (`NH × 2NR`) the start block and `ψall_r`
 (`NH × 2NR × 2`) the recurrence ring buffer; all `dt_cplx`, allocated on the
-active device by default.
+active device by default. The three must be independent storage: workspaces
+that share memory throw an `ArgumentError` before any of them is written.
 
 Device: `H_norm` and `Jα` are materialized as plain sparse matrices on the
 host and then moved to the active device (a `Hermitian`-wrapped CuSparse
@@ -77,6 +78,15 @@ function dc_long(
 )
     kernel isa AbstractArray &&
         throw(ArgumentError("dc_long: kernel must be a single function, not a vector."))
+    # the accumulation runs all output slots concurrently with the recurrence
+    # slot as source, so shared storage would make the result schedule-dependent
+    (
+        Base.mightalias(ψr, ψ0) ||
+        Base.mightalias(ψr, ψall_r) ||
+        Base.mightalias(ψ0, ψall_r)
+    ) && throw(
+        ArgumentError("dc_long: workspaces ψr, ψ0 and ψall_r must not share memory."),
+    )
     check_hermitian(H, "dc_long")
     H_rescale_factor = KPM.dt_real(H_rescale_factor)
     # centre before narrowing: Float64(Ef) - b can lose a small offset from a large b
@@ -112,6 +122,7 @@ function dc_long(
     # generate all views
     ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:2)
     ψr_views = map(x -> view(ψr, :, :, x), 1:length(NC_all))
+    kernel_Tn_views = map(x -> view(kernel_Tn, :, x), 1:NC_max)
 
     # right start
     view(ψ0, :, 1:NR) .= psi_in
@@ -122,12 +133,12 @@ function dc_long(
     n = 1 # THIS IS g0, T0, etc.
     ψall_r_views[r2_i(n)] .= ψ0
     NC_idx_max = findlast(i -> i >= n, NC_all)
-    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn[:, n], NC_idx_max)
+    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn_views[n], NC_idx_max)
 
     n = 2
     mul!(ψall_r_views[r2_i(n)], H, ψall_r_views[r2_ip(n)])
     NC_idx_max = findlast(i -> i >= n, NC_all)
-    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn[:, n], NC_idx_max)
+    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn_views[n], NC_idx_max)
 
     n_enum = 3:NC_max
     if verbose >= 1
@@ -139,7 +150,7 @@ function dc_long(
         # output is stored at r2_i(n) === r2_ipp(n)
 
         NC_idx_max = findlast(i -> i >= n, NC_all)
-        broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn[:, n], NC_idx_max)
+        broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn_views[n], NC_idx_max)
     end
 
     ψr_views_1 = map(x -> view(ψr, :, 1:NR, x), 1:length(NC_all))
