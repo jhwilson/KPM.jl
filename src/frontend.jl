@@ -1221,6 +1221,21 @@ function two_energy_response(
 end
 
 """
+    two_energy_nodes(m::ConductivityMoments; kwargs...)
+
+Build [`TwoEnergyNodes`](@ref) from typed moments. The stored rescaling shift
+and Hilbert-space dimension cannot be overridden.
+"""
+function two_energy_nodes(m::ConductivityMoments; kwargs...)
+    haskey(kwargs, :b) &&
+        throw(ArgumentError("b is stored in the moments object; do not pass it separately"))
+    haskey(kwargs, :NH) && throw(
+        ArgumentError("NH is stored in the moments object; do not pass it separately"),
+    )
+    return two_energy_nodes(m.mu, m.a; b = m.b, NH = m.NH, kwargs...)
+end
+
+"""
     transport_distribution(m::ConductivityMoments, E; volume, kwargs...)
 
 Reconstruct the symmetric, dissipative transport distribution at physical

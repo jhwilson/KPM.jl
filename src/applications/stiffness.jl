@@ -1,6 +1,190 @@
 # Generic two-point response layer; stiffness vertices arrive in a later stage.
 
 """
+    TwoEnergyNodes
+
+Kernel-improved 2D moments evaluated on a Gauss--Chebyshev node grid, ready
+for [`two_energy_response`](@ref) at any `beta`, `eta`, `omega`, and `Ef`.
+Build it with [`two_energy_nodes`](@ref). Fields:
+
+- `Gamma[P,Q] = sum_{n,m} T_{n-1}(x_P) mu_tilde[n,m] T_{m-1}(x_Q)`, where
+  `mu_tilde` is the moment matrix after the damping kernel and `h_n` factors.
+  The row node `P` pairs with the first moment index `n` and the column node
+  `Q` with `m`; with the `kpm_2d` convention
+  `mu2D[n,m] = Tr[Jalpha T_{m-1}(H_norm) Jbeta T_{n-1}(H_norm)] / D`, the row
+  node carries eigenstate `p` and the column node eigenstate `q`.
+- `x`: the `Np` Gauss--Chebyshev nodes of `H_norm`; physical energies are
+  `E = a x + b`.
+- `a`, `b`: the rescaling `H_norm = (H - b I) / a`.
+- `NH`: the Hilbert-space dimension `D`.
+
+`Gamma` depends only on the moments, `NC`, the kernel, and `Np`, and is only
+meaningful on the grid `x` it was contracted on; treat both arrays as
+read-only. Everything is stored in double precision.
+"""
+struct TwoEnergyNodes
+    Gamma::Matrix{ComplexF64}
+    x::Vector{Float64}
+    a::Float64
+    b::Float64
+    NH::Int
+    function TwoEnergyNodes(Gamma, x, a, b, NH)
+        !isempty(x) && size(Gamma) == (length(x), length(x)) || throw(
+            ArgumentError(
+                "TwoEnergyNodes: Gamma size $(size(Gamma)) does not match $(length(x)) nodes",
+            ),
+        )
+        a > 0 || throw(ArgumentError("TwoEnergyNodes: a must be positive (got $a)"))
+        NH > 0 || throw(ArgumentError("TwoEnergyNodes: NH must be positive (got $NH)"))
+        return new(Gamma, x, a, b, NH)
+    end
+end
+
+"""
+    two_energy_nodes(mu2D::AbstractMatrix, a::Real; b::Real=0.0, NH::Integer,
+                     kernel=JacksonKernel, NC::Integer=size(mu2D, 1),
+                     Np::Integer=2*NC)
+        -> TwoEnergyNodes
+
+Apply `kernel` and the `h_n` factors to the leading `NC × NC` block of the
+`kpm_2d` moments `mu2D` and contract them onto `Np` Gauss--Chebyshev nodes.
+This is the `O(Np NC^2 + Np^2 NC)` part of [`two_energy_response`](@ref);
+build it once and reuse it to sweep `beta`, `eta`, `omega`, or `Ef`. Index conventions are
+documented on [`TwoEnergyNodes`](@ref).
+"""
+function two_energy_nodes(
+    mu2D::AbstractMatrix,
+    a::Real;
+    b::Real = 0.0,
+    NH::Integer,
+    kernel = JacksonKernel,
+    NC::Integer = size(mu2D, 1),
+    Np::Integer = 2 * NC,
+)
+    size(mu2D, 1) == size(mu2D, 2) ||
+        throw(ArgumentError("two_energy_nodes: mu2D must be square (got $(size(mu2D)))"))
+    NC >= 2 || throw(ArgumentError("two_energy_nodes: NC must be at least 2 (got $NC)"))
+    size(mu2D, 1) >= NC || throw(
+        ArgumentError(
+            "two_energy_nodes: mu2D size $(size(mu2D)) is smaller than NC=$NC",
+        ),
+    )
+    a > 0 || throw(ArgumentError("two_energy_nodes: a must be positive (got $a)"))
+    Np > 0 || throw(ArgumentError("two_energy_nodes: Np must be positive (got $Np)"))
+    NH > 0 || throw(ArgumentError("two_energy_nodes: NH must be positive (got $NH)"))
+
+    NC_int = Int(NC)
+    mu_tilde = mu2D_apply_kernel_and_h(mu2D[1:NC_int, 1:NC_int], NC_int, kernel)
+    x, _ = gausschebyshevt(Int(Np))
+    C = cos.((0:(NC_int-1)) .* acos.(x'))
+    Gamma = transpose(C) * maybe_to_host(mu_tilde) * C
+    return TwoEnergyNodes(Gamma, x, a, b, NH)
+end
+
+"""
+    two_energy_response(nodes::TwoEnergyNodes; beta::Real, eta::Real,
+                        omega::Real=0.0, Ef::Real=0.0, volume::Real,
+                        g_J::Real=1.0)
+        -> ComplexF64
+
+Reconstruct the generic two-energy response (see the matrix method of
+[`two_energy_response`](@ref)) from precomputed nodes:
+
+    Pi = (g_J NH / (volume Np^2)) sum_{P,Q} Gamma[P,Q] F(E_P, E_Q),
+
+with `F = (f_P - f_Q) / (omega + E_P - E_Q + i eta)` for `eta > 0`, and the
+Fermi divided difference for `eta == 0`, which requires `omega == 0` and
+finite `beta`; node pairs closer than `1e-8 * max(a, 1)` in energy, the
+diagonal included, take the derivative `-beta*f*(1-f)` at their midpoint. `f`
+is the Fermi function at `Ef` and inverse temperature `beta`; `beta = Inf` is
+a step with `f(Ef) = 1/2`. `beta`, `eta`, `omega`, and `Ef` are converted to
+`Float64` before they are checked, so an `eta` that underflows to zero is the
+static case. The cost is `O(Np^2)` with no `Np × Np` allocation.
+"""
+function two_energy_response(
+    nodes::TwoEnergyNodes;
+    beta::Real,
+    eta::Real,
+    omega::Real = 0.0,
+    Ef::Real = 0.0,
+    volume::Real,
+    g_J::Real = 1.0,
+)
+    Np = length(nodes.x)
+    size(nodes.Gamma) == (Np, Np) || throw(
+        ArgumentError(
+            "two_energy_response: Gamma size $(size(nodes.Gamma)) does not match $Np nodes",
+        ),
+    )
+    beta_f, eta_f, omega_f = Float64(beta), Float64(eta), Float64(omega)
+    _check_two_energy_arguments(beta_f, eta_f, omega_f, volume)
+
+    fermi = fermiFunctions(Float64(Ef), beta_f)
+    sum_GF =
+        _two_energy_sum(nodes.Gamma, nodes.x, nodes.a, nodes.b, fermi, beta_f, eta_f, omega_f)
+    return ComplexF64(g_J * nodes.NH / volume / Np^2 * sum_GF)
+end
+
+function _check_two_energy_arguments(beta, eta, omega, volume)
+    eta >= 0 ||
+        throw(ArgumentError("two_energy_response: eta must be nonnegative (got $eta)"))
+    beta > 0 ||
+        throw(ArgumentError("two_energy_response: beta must be positive (got $beta)"))
+    volume > 0 ||
+        throw(ArgumentError("two_energy_response: volume must be positive (got $volume)"))
+    eta == 0 &&
+        !(omega == 0 && isfinite(beta)) &&
+        throw(ArgumentError("eta=0 requires omega=0 and finite beta"))
+    return nothing
+end
+
+# `fermi` is either the finite-beta closure or the beta = Inf step; passing it
+# through this barrier specializes the O(Np^2) loop on it.
+function _two_energy_sum(
+    Gamma::Matrix{ComplexF64},
+    x::Vector{Float64},
+    a::Float64,
+    b::Float64,
+    fermi::Fermi,
+    beta::Float64,
+    eta::Float64,
+    omega::Float64,
+) where {Fermi}
+    Np = length(x)
+    f = Vector{Float64}(undef, Np)
+    @inbounds for P in 1:Np
+        f[P] = fermi(a * x[P] + b)
+    end
+    acc = zero(ComplexF64)
+    if eta == 0
+        threshold = 1e-8 * max(a, 1.0)
+        @inbounds for Q in 1:Np
+            E_Q = a * x[Q] + b
+            for P in 1:Np
+                E_P = a * x[P] + b
+                delta_E = E_P - E_Q
+                if abs(delta_E) < threshold
+                    fm = fermi((E_P + E_Q) / 2)
+                    F_PQ = -beta * fm * (1 - fm)
+                else
+                    F_PQ = (f[P] - f[Q]) / delta_E
+                end
+                acc += Gamma[P, Q] * F_PQ
+            end
+        end
+    else
+        @inbounds for Q in 1:Np
+            E_Q = a * x[Q] + b
+            for P in 1:Np
+                E_P = a * x[P] + b
+                acc += Gamma[P, Q] * ((f[P] - f[Q]) / (omega + E_P - E_Q + im * eta))
+            end
+        end
+    end
+    return acc
+end
+
+"""
     two_energy_response(mu2D::AbstractMatrix, a::Real; b::Real=0.0,
                         beta::Real, eta::Real, omega::Real=0.0,
                         Ef::Real=0.0, NH::Integer, volume::Real,
@@ -33,6 +217,12 @@ including `-beta*f*(1-f)` for coincident energies.
 The result carries `[J]^2 / volume` in the caller's units. The primary use is
 BdG response, where the Fermi level is normally `Ef = 0` because the chemical
 potential is already included in `H_BdG`.
+
+This method is `two_energy_response(two_energy_nodes(mu2D, a; b, NH, kernel,
+NC, Np); beta, eta, omega, Ef, volume, g_J)`, evaluated in double precision.
+Each call repeats the `O(Np NC^2 + Np^2 NC)` node contraction; to sweep `beta`, `eta`, `omega`, or `Ef` at
+fixed moments, build [`two_energy_nodes`](@ref) once and call the
+[`TwoEnergyNodes`](@ref) method.
 """
 function two_energy_response(
     mu2D::AbstractMatrix,
@@ -49,58 +239,18 @@ function two_energy_response(
     NC::Integer = size(mu2D, 1),
     Np::Integer = 2 * NC,
 )
-    size(mu2D, 1) == size(mu2D, 2) ||
-        throw(ArgumentError("two_energy_response: mu2D must be square (got $(size(mu2D)))"))
-    NC >= 2 || throw(ArgumentError("two_energy_response: NC must be at least 2 (got $NC)"))
-    size(mu2D, 1) >= NC || throw(
-        ArgumentError(
-            "two_energy_response: mu2D size $(size(mu2D)) is smaller than NC=$NC",
-        ),
+    # reject bad reconstruction arguments before the O(Np NC^2) contraction
+    _check_two_energy_arguments(Float64(beta), Float64(eta), Float64(omega), volume)
+    nodes = two_energy_nodes(mu2D, a; b = b, NH = NH, kernel = kernel, NC = NC, Np = Np)
+    return two_energy_response(
+        nodes;
+        beta = beta,
+        eta = eta,
+        omega = omega,
+        Ef = Ef,
+        volume = volume,
+        g_J = g_J,
     )
-    a > 0 || throw(ArgumentError("two_energy_response: a must be positive (got $a)"))
-    eta >= 0 ||
-        throw(ArgumentError("two_energy_response: eta must be nonnegative (got $eta)"))
-    beta > 0 ||
-        throw(ArgumentError("two_energy_response: beta must be positive (got $beta)"))
-    Np > 0 || throw(ArgumentError("two_energy_response: Np must be positive (got $Np)"))
-    NH > 0 || throw(ArgumentError("two_energy_response: NH must be positive (got $NH)"))
-    volume > 0 ||
-        throw(ArgumentError("two_energy_response: volume must be positive (got $volume)"))
-    eta == 0 &&
-        !(omega == 0 && isfinite(beta)) &&
-        throw(ArgumentError("eta=0 requires omega=0 and finite beta"))
-
-    NC_int = Int(NC)
-    Np_int = Int(Np)
-    mu_tilde = mu2D_apply_kernel_and_h(mu2D[1:NC_int, 1:NC_int], NC_int, kernel)
-    nodes, _ = gausschebyshevt(Np_int)
-    C = cos.((0:(NC_int-1)) .* acos.(nodes'))
-    Gamma = transpose(C) * maybe_to_host(mu_tilde) * C
-    E = a .* nodes .+ b
-    fermi = fermiFunctions(Float64(Ef), Float64(beta))
-    f = fermi.(E)
-
-    if eta == 0
-        threshold = 1e-8 * max(a, one(a))
-        F = [
-            begin
-                delta_E = E[P] - E[Q]
-                if abs(delta_E) < threshold
-                    fm = fermi((E[P] + E[Q]) / 2)
-                    -beta * fm * (1 - fm)
-                else
-                    (f[P] - f[Q]) / delta_E
-                end
-            end for P in eachindex(E), Q in eachindex(E)
-        ]
-    else
-        F = [
-            (f[P] - f[Q]) / (omega + E[P] - E[Q] + im * eta) for
-            P in eachindex(E), Q in eachindex(E)
-        ]
-    end
-
-    return ComplexF64(g_J * NH / volume / Np_int^2 * sum(Gamma .* F))
 end
 
 """

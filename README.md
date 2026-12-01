@@ -1,7 +1,6 @@
 # KPM
 
-[![Build Status](https://github.com/Pixley-Research-Group-in-CMT/KPM.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Pixley-Research-Group-in-CMT/KPM.jl/actions)
-[![Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://pixley-research-group-in-cmt.github.io/KPM.jl/dev/)
+[![Build Status](https://github.com/jhwilson/KPM.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jhwilson/KPM.jl/actions)
 [![Julia](https://img.shields.io/badge/julia-1.10%2B-blue.svg)](https://julialang.org)
 
 Kernel Polynomial Method (KPM) for tight-binding Hamiltonians: density of
@@ -146,7 +145,7 @@ conventions are load-bearing; see the [BdG and stiffness documentation](docs/src
 This is an [unregistered package](https://pkgdocs.julialang.org/v1/managing-packages/#Adding-unregistered-packages); install it from the GitHub URL:
 
 ```
-] add https://github.com/Pixley-Research-Group-in-CMT/KPM.jl
+] add https://github.com/jhwilson/KPM.jl
 ```
 
 Requires Julia ≥ 1.10. Import with
@@ -210,3 +209,15 @@ check with
 ```julia
 KPM.whichcore()   # true when the GPU path is active
 ```
+
+## History and credits
+
+Justin H. Wilson wrote an early Julia port of a Fortran kernel polynomial
+code and shared it with Yixing Fu. Yixing Fu then wrote the package itself,
+as far as we know from scratch, and released the first public version in 2020
+in the Pixley group at Rutgers; he developed it further with Angkun Wu, with
+input and oversight from Jed Pixley and Justin H. Wilson. That package lives
+at
+[Pixley-Research-Group-in-CMT/KPMru.jl](https://github.com/Pixley-Research-Group-in-CMT/KPMru.jl).
+KPM.jl extends it and is maintained by Justin H. Wilson at
+[github.com/jhwilson/KPM.jl](https://github.com/jhwilson/KPM.jl).

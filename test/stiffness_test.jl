@@ -239,6 +239,182 @@ end
     @test isapprox(Pi_kpm, Pi_ed; rtol = TOL_BETA_INF)
 end
 
+# Transcription of the reconstruction before the node contraction was split
+# out: dense Gamma, dense F, sum(Gamma .* F), on the package's own node rule
+# (a hand-written cos((2k-1)π/2Np) misses the exact zero node at odd Np).
+function old_two_energy_response(
+    mu2D,
+    a;
+    b,
+    beta,
+    eta,
+    omega = 0.0,
+    Ef = 0.0,
+    NH,
+    volume,
+    g_J = 1.0,
+    kernel = KPM.JacksonKernel,
+    NC = size(mu2D, 1),
+    Np = 2 * NC,
+)
+    mu_tilde =
+        KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
+    nodes, _ = KPM.gausschebyshevt(Np)
+    C = cos.((0:(NC-1)) .* acos.(nodes'))
+    Gamma = transpose(C) * mu_tilde * C
+    E = a .* nodes .+ b
+    fermi = KPM.fermiFunctions(Float64(Ef), Float64(beta))
+    f = fermi.(E)
+    if eta == 0
+        threshold = 1e-8 * max(a, one(a))
+        F = [
+            begin
+                delta_E = E[P] - E[Q]
+                if abs(delta_E) < threshold
+                    fm = fermi((E[P] + E[Q]) / 2)
+                    -beta * fm * (1 - fm)
+                else
+                    (f[P] - f[Q]) / delta_E
+                end
+            end for P in eachindex(E), Q in eachindex(E)
+        ]
+    else
+        F = [
+            (f[P] - f[Q]) / (omega + E[P] - E[Q] + im * eta) for
+            P in eachindex(E), Q in eachindex(E)
+        ]
+    end
+    return ComplexF64(g_J * NH / volume / Np^2 * sum(Gamma .* F))
+end
+
+const TWO_ENERGY_CASES = (
+    (name = "dynamic", beta = 8.0, eta = 0.25, omega = 0.3, Ef = 0.15),
+    (name = "dynamic Ef=0", beta = 8.0, eta = 0.25, omega = -0.4, Ef = 0.0),
+    (name = "dynamic beta=Inf", beta = Inf, eta = 0.25, omega = 0.3, Ef = 0.15),
+    (name = "static", beta = 8.0, eta = 0.0, omega = 0.0, Ef = 0.15),
+    (name = "static Ef=-0.3", beta = 20.0, eta = 0.0, omega = 0.0, Ef = -0.3),
+)
+
+@testset "two_energy_nodes matches the dense reconstruction" begin
+    for (mu, NC) in ((mu2D_64, 64), (mu2D_256, 256)),
+        c in TWO_ENERGY_CASES,
+        (volume, g_J) in ((1.0, 1.0), (3.0, 0.5))
+
+        kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef)
+        nodes =
+            KPM.two_energy_nodes(mu, STIFFNESS_A0; b = STIFFNESS_B0, NH = STIFFNESS_D)
+        new = KPM.two_energy_response(nodes; kw..., volume = volume, g_J = g_J)
+        old = old_two_energy_response(
+            mu,
+            STIFFNESS_A0;
+            b = STIFFNESS_B0,
+            kw...,
+            NH = STIFFNESS_D,
+            volume = volume,
+            g_J = g_J,
+        )
+        rel = abs(new - old) / abs(old)
+        println(
+            "two_energy_nodes vs dense, NC=$NC, $(c.name), volume=$volume: rel=$rel",
+        )
+        @test isapprox(new, old; rtol = 1e-12)
+    end
+
+    # truncated NC, odd Np ≠ 2NC (a node exactly at x = 0), kernel given per axis
+    for c in TWO_ENERGY_CASES
+        kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef, volume = 1.0)
+        grid = (NC = 48, Np = 75, kernel = [KPM.JacksonKernel, KPM.LorentzKernels(3.0)])
+        nodes = KPM.two_energy_nodes(
+            mu2D_64,
+            STIFFNESS_A0;
+            b = STIFFNESS_B0,
+            NH = STIFFNESS_D,
+            grid...,
+        )
+        @test size(nodes.Gamma) == (75, 75)
+        old = old_two_energy_response(
+            mu2D_64,
+            STIFFNESS_A0;
+            b = STIFFNESS_B0,
+            NH = STIFFNESS_D,
+            kw...,
+            grid...,
+        )
+        @test isapprox(KPM.two_energy_response(nodes; kw...), old; rtol = 1e-12)
+    end
+end
+
+@testset "TwoEnergyNodes reuse, typed path, allocations, inference" begin
+    nodes =
+        KPM.two_energy_nodes(mu2D_256, STIFFNESS_A0; b = STIFFNESS_B0, NH = STIFFNESS_D)
+    @test size(nodes.Gamma) == (512, 512)
+    @test length(nodes.x) == 512
+    for c in TWO_ENERGY_CASES
+        kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef, volume = 2.0)
+        fresh = KPM.two_energy_response(
+            mu2D_256,
+            STIFFNESS_A0;
+            b = STIFFNESS_B0,
+            NH = STIFFNESS_D,
+            kw...,
+        )
+        @test isapprox(KPM.two_energy_response(nodes; kw...), fresh; rtol = 1e-14)
+    end
+
+    m = KPM.ConductivityMoments(
+        mu2D_256,
+        STIFFNESS_A0,
+        STIFFNESS_B0,
+        STIFFNESS_D,
+        STIFFNESS_D,
+    )
+    typed = KPM.two_energy_nodes(m; Np = 300)
+    raw = KPM.two_energy_nodes(
+        mu2D_256,
+        STIFFNESS_A0;
+        b = STIFFNESS_B0,
+        NH = STIFFNESS_D,
+        Np = 300,
+    )
+    @test typed.Gamma == raw.Gamma
+    @test (typed.x, typed.a, typed.b, typed.NH) == (raw.x, raw.a, raw.b, raw.NH)
+    @test_throws ArgumentError KPM.two_energy_nodes(m; b = STIFFNESS_B0)
+    @test_throws ArgumentError KPM.two_energy_nodes(m; NH = STIFFNESS_D)
+    @test_throws ArgumentError KPM.two_energy_nodes(
+        mu2D_256[:, 1:100],
+        STIFFNESS_A0;
+        NH = STIFFNESS_D,
+    )
+    @test_throws ArgumentError KPM.two_energy_response(
+        nodes;
+        beta = 8.0,
+        eta = 0.0,
+        omega = 0.3,
+        volume = 1.0,
+    )
+    # an eta that underflows in Float64 is the static case, checked as such
+    @test_throws ArgumentError KPM.two_energy_response(
+        nodes;
+        beta = 8.0,
+        eta = big"1e-400",
+        omega = 0.3,
+        volume = 1.0,
+    )
+    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 2, 2), [0.0], 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 1, 1), [0.0], 1.0, 0.0, -1)
+
+    alloc_node_response(nodes, kw) = @allocated KPM.two_energy_response(nodes; kw...)
+    Np = length(nodes.x)
+    for c in TWO_ENERGY_CASES
+        kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef, volume = 1.0)
+        @inferred KPM.two_energy_response(nodes; kw...)
+        alloc_node_response(nodes, kw)
+        alloc = alloc_node_response(nodes, kw)
+        println("two_energy_response(nodes) $(c.name): $alloc bytes at Np=$Np")
+        VERSION >= v"1.11" && @test alloc <= 16 * Np + 256
+    end
+end
+
 (h4, pos4, disp4) = ring_model(4)
 (hsq, possq, dispsq) = square_model(3, 3)
 qy = [0.0, 2pi / 3]
