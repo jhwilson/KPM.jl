@@ -3,6 +3,7 @@ using Test
 using LinearAlgebra
 using SparseArrays
 using Random
+using QuadGK
 using KPM
 
 isdefined(@__MODULE__, :EDReference) || include("ed_reference.jl")
@@ -295,11 +296,14 @@ const TWO_ENERGY_CASES = (
     (name = "static Ef=-0.3", beta = 20.0, eta = 0.0, omega = 0.0, Ef = -0.3),
 )
 
+# The static cases left the node sum; they are checked in
+# "static two-energy response" below.
 @testset "two_energy_nodes matches the dense reconstruction" begin
     for (mu, NC) in ((mu2D_64, 64), (mu2D_256, 256)),
         c in TWO_ENERGY_CASES,
         (volume, g_J) in ((1.0, 1.0), (3.0, 0.5))
 
+        c.eta > 0 || continue
         kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef)
         nodes =
             KPM.two_energy_nodes(mu, STIFFNESS_A0; b = STIFFNESS_B0, NH = STIFFNESS_D)
@@ -322,6 +326,7 @@ const TWO_ENERGY_CASES = (
 
     # truncated NC, odd Np ≠ 2NC (a node exactly at x = 0), kernel given per axis
     for c in TWO_ENERGY_CASES
+        c.eta > 0 || continue
         kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef, volume = 1.0)
         grid = (NC = 48, Np = 75, kernel = [KPM.JacksonKernel, KPM.LorentzKernels(3.0)])
         nodes = KPM.two_energy_nodes(
@@ -377,7 +382,8 @@ end
         Np = 300,
     )
     @test typed.Gamma == raw.Gamma
-    @test (typed.x, typed.a, typed.b, typed.NH) == (raw.x, raw.a, raw.b, raw.NH)
+    @test (typed.x, typed.P, typed.a, typed.b, typed.NH) ==
+          (raw.x, raw.P, raw.a, raw.b, raw.NH)
     @test_throws ArgumentError KPM.two_energy_nodes(m; b = STIFFNESS_B0)
     @test_throws ArgumentError KPM.two_energy_nodes(m; NH = STIFFNESS_D)
     @test_throws ArgumentError KPM.two_energy_nodes(
@@ -400,18 +406,285 @@ end
         omega = 0.3,
         volume = 1.0,
     )
-    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 2, 2), [0.0], 1.0, 0.0, 1)
-    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 1, 1), [0.0], 1.0, 0.0, -1)
+    P3 = zeros(ComplexF64, 3)
+    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 2, 2), [0.0], P3, 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.TwoEnergyNodes(zeros(ComplexF64, 1, 1), [0.0], P3, 1.0, 0.0, -1)
+    for bad_P in (zeros(ComplexF64, 1), zeros(ComplexF64, 4))
+        @test_throws ArgumentError KPM.TwoEnergyNodes(
+            zeros(ComplexF64, 1, 1),
+            [0.0],
+            bad_P,
+            1.0,
+            0.0,
+            1,
+        )
+    end
 
     alloc_node_response(nodes, kw) = @allocated KPM.two_energy_response(nodes; kw...)
     Np = length(nodes.x)
+    nodes_small = KPM.two_energy_nodes(
+        mu2D_256,
+        STIFFNESS_A0;
+        b = STIFFNESS_B0,
+        NH = STIFFNESS_D,
+        Np = 75,
+    )
     for c in TWO_ENERGY_CASES
         kw = (beta = c.beta, eta = c.eta, omega = c.omega, Ef = c.Ef, volume = 1.0)
         @inferred KPM.two_energy_response(nodes; kw...)
         alloc_node_response(nodes, kw)
         alloc = alloc_node_response(nodes, kw)
         println("two_energy_response(nodes) $(c.name): $alloc bytes at Np=$Np")
-        VERSION >= v"1.11" && @test alloc <= 16 * Np + 256
+        if c.eta > 0
+            VERSION >= v"1.11" && @test alloc <= 16 * Np + 256
+        else
+            # O(quadrature nodes) work arrays, nothing of size Np
+            alloc_node_response(nodes_small, kw)
+            @test alloc_node_response(nodes_small, kw) == alloc
+        end
+    end
+end
+
+# Static case: Pi = (g_J NH / (volume a)) sum_p S_p P_p, the Np → ∞ limit of
+# the node sum with the exact Fermi divided difference. References are the
+# old node sum (old_two_energy_response, derivative on the diagonal) at an Np
+# that resolves the thermal edge, where it converges geometrically; its
+# convergence is asserted alongside. Errors are measured against
+# scale = g_J NH sum_p |P_p| / (volume a), the bound in the docstring.
+antidiagonal_reference(mu_t) = [
+    sum(mu_t[n+1, p-n+1] for n = max(0, p - size(mu_t, 1) + 1):min(size(mu_t, 1) - 1, p)) for
+    p = 0:(2size(mu_t, 1)-2)
+]
+kernel_improved(mu, NC) =
+    KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu[1:NC, 1:NC], NC, KPM.JacksonKernel))
+
+@testset "static two-energy response" begin
+    a, b, NH = STIFFNESS_A0, STIFFNESS_B0, STIFFNESS_D
+    mu_h64 = KPM.kpm_2d(
+        STIFFNESS_HN,
+        STIFFNESS_JL_H,
+        STIFFNESS_JR_H,
+        64,
+        STIFFNESS_D,
+        STIFFNESS_D;
+        psi_in_l = STIFFNESS_PSI,
+        psi_in_r = STIFFNESS_PSI,
+    )
+    P_ref = antidiagonal_reference(kernel_improved(mu_h64, 64))
+    nodes = KPM.two_energy_nodes(mu_h64, a; b = b, NH = NH)
+    @test length(nodes.P) == 127
+    @test isapprox(nodes.P, P_ref; rtol = 1e-14)
+    scale = NH / a * sum(abs, P_ref)
+
+    # against the converged node sum; beta a π / Np ≈ 0.13 at Np = 1024
+    for Ef in (0.15, a * 0.1234 + b, b + 1.25a, b - 1.2a)
+        kw = (beta = 15.0, eta = 0.0, omega = 0.0, Ef = Ef)
+        ref = old_two_energy_response(mu_h64, a; b = b, kw..., NH = NH, volume = 1.0, Np = 1024)
+        ref_half =
+            old_two_energy_response(mu_h64, a; b = b, kw..., NH = NH, volume = 1.0, Np = 512)
+        new = KPM.two_energy_response(nodes; kw..., volume = 1.0)
+        println(
+            "static vs node sum Np=1024, Ef=$Ef: |new-ref|/scale=$(abs(new - ref) / scale), " *
+            "reference |Np=1024 - Np=512|/scale=$(abs(ref - ref_half) / scale)",
+        )
+        @test abs(ref - ref_half) <= 1e-14 * scale
+        @test abs(new - ref) <= 1e-13 * scale
+    end
+
+    # off-node Ef, edge sharper than the default grid (beta a π / Np = 8.5):
+    # the remaining error is KPM truncation, measured 9.4e-5; the node sum at
+    # Np = 2NC was off by 8.3e-3
+    beta_sharp = 8.5 * 128 / (π * a)
+    Ef_off = a * 0.1234 + b
+    Pi_new = KPM.two_energy_response(
+        mu_h64,
+        a;
+        b = b,
+        beta = beta_sharp,
+        eta = 0.0,
+        Ef = Ef_off,
+        NH = NH,
+        volume = 1.0,
+    )
+    Pi_ed = ed_two_energy_response(
+        STIFFNESS_H0,
+        STIFFNESS_JL_H,
+        STIFFNESS_JR_H;
+        beta = beta_sharp,
+        eta = 0.0,
+        Ef = Ef_off,
+    )
+    println("static off-node sharp edge: ED=$Pi_ed, KPM=$Pi_new, rel=$(abs(Pi_new - Pi_ed) / abs(Pi_ed))")
+    @test isapprox(Pi_new, Pi_ed; rtol = 1e-3)
+
+    # no dependence on the node grid, and the raw method agrees exactly
+    kw = (beta = 40.0, eta = 0.0, omega = 0.0, Ef = 0.15, volume = 1.0)
+    on_grids = [
+        KPM.two_energy_response(KPM.two_energy_nodes(mu_h64, a; b = b, NH = NH, Np = Np); kw...)
+        for Np in (7, 75, 128, 300)
+    ]
+    @test all(==(on_grids[1]), on_grids)
+    @test KPM.two_energy_response(mu_h64, a; b = b, NH = NH, Np = 7, kw...) == on_grids[1]
+
+    # a complex table with no symmetry, inside and outside the band
+    rng = Xoshiro(7)
+    mu_r = randn(rng, ComplexF64, 24, 24)
+    a_r, b_r, NH_r, V_r, gJ_r = 1.7, -0.3, 5, 2.1, 1.3
+    nodes_r = KPM.two_energy_nodes(mu_r, a_r; b = b_r, NH = NH_r)
+    scale_r = gJ_r * NH_r / (V_r * a_r) * sum(abs, antidiagonal_reference(kernel_improved(mu_r, 24)))
+    for (xF, βa) in ((0.37, 20.0), (-0.81, 35.0), (1.1, 20.0), (-1.2, 20.0))
+        kw = (beta = βa / a_r, eta = 0.0, omega = 0.0, Ef = a_r * xF + b_r)
+        new = KPM.two_energy_response(nodes_r; kw..., volume = V_r, g_J = gJ_r)
+        ref, ref_half = (
+            old_two_energy_response(
+                mu_r,
+                a_r;
+                b = b_r,
+                kw...,
+                NH = NH_r,
+                volume = V_r,
+                g_J = gJ_r,
+                Np = Np,
+            ) for Np in (768, 384)
+        )
+        println("static random table xF=$xF βa=$βa: |new-ref|/scale=$(abs(new - ref) / scale_r)")
+        @test abs(ref - ref_half) <= 1e-14 * scale_r
+        @test abs(new - ref) <= 1e-13 * scale_r
+    end
+    # Ef far below the band: g < e^-40 on the whole window
+    far = KPM.two_energy_response(
+        nodes_r;
+        beta = 20.0 / a_r,
+        eta = 0.0,
+        Ef = b_r - 3a_r,
+        volume = V_r,
+        g_J = gJ_r,
+    )
+    @test abs(far) <= 1e-13 * scale_r
+
+    # 45-digit reference from the derivation review: N = 24, βa = 50,
+    # xF = 1.07, S_46 = 1.65806490084764e-10; a fixed 4N-per-π rule was off
+    # by 1.5e-11
+    S24 = KPM._static_tails(KPM._fermi_edges(1.07, 1.0, 0.0)..., 50.0, 24)
+    @test abs(S24[47] - 1.65806490084764e-10) < 1e-14
+end
+
+# One moment entry with the identity kernel isolates P_p = 1, so the public
+# response is (g_J NH / (volume a)) S_p.
+function isolated_static(p, NC; a, b, beta, Ef, NH = 1, volume = 1.0, g_J = 1.0)
+    mu = zeros(NC, NC)
+    n, m = min(NC - 1, p), p - min(NC - 1, p)
+    mu[n+1, m+1] = 1 / (KPM.hn(n) * KPM.hn(m))
+    kw = (b = b, beta = beta, eta = 0.0, Ef = Ef, NH = NH, volume = volume, g_J = g_J)
+    raw = KPM.two_energy_response(mu, a; kernel = (k, N) -> 1.0, kw...)
+    nodes = KPM.two_energy_nodes(mu, a; b = b, NH = NH, kernel = (k, N) -> 1.0)
+    @test KPM.two_energy_response(nodes; beta = beta, eta = 0.0, Ef = Ef, volume = volume, g_J = g_J) ==
+          raw
+    return raw * volume * a / (g_J * NH)
+end
+
+@testset "static two-energy response: isolated P_p, edges, resolution guard" begin
+    # P_0, symmetric Fermi level: S_0 = -tanh(βa/2)/2, with the full prefactor
+    a, b = 2.0, -0.3
+    S0 = isolated_static(0, 3; a = a, b = b, beta = 3.5, Ef = b, NH = 3, volume = 2.0, g_J = 0.5)
+    @test abs(S0 - (-tanh(3.5a / 2) / 2)) < 1e-15
+
+    # P_1 and P_2 against direct integrals of g U_{p-1}:
+    # S_p = (g(1) - (-1)^p g(-1))/2 - (1/π) ∫ g(cos θ) U_{p-1}(cos θ) dθ
+    xF, βa = 0.37, 30.0
+    g(θ) = 1 / (exp(βa * (cos(θ) - xF)) + 1)
+    gp, gm = g(0.0), g(π)
+    θF = acos(xF)
+    I0 = quadgk(g, 0, θF, π; rtol = 1e-15, atol = 1e-17)[1] / π
+    I1 = quadgk(θ -> 2cos(θ) * g(θ), 0, θF, π; rtol = 1e-15, atol = 1e-17)[1] / π
+    for (p, ref) in ((1, (gp + gm) / 2 - I0), (2, (gp - gm) / 2 - I1))
+        Sp = isolated_static(p, 3; a = a, b = b, beta = βa / a, Ef = a * xF + b)
+        println("isolated P_$p: S_p=$Sp reference=$ref")
+        @test abs(Sp - ref) < 1e-14
+    end
+
+    # cold lower band edge inside the supported range: Ef = b - a exactly,
+    # βa = 1e10; S_1 = g(-1)/2 - c_0 with c_0 integrated in t = √βa (π - θ)
+    βc = 1e10
+    c0 = quadgk(
+        t -> 1 / (exp(2βc * sin(t / (2sqrt(βc)))^2) + 1),
+        0, 1, 3, 6, 12, 24, 48;
+        rtol = 1e-15,
+    )[1] / (π * sqrt(βc))
+    S1 = isolated_static(1, 2; a = 1.0, b = 0.0, beta = βc, Ef = -1.0)
+    println("cold edge S_1=$S1 reference=$(0.25 - c0)")
+    @test abs(S1 - (0.25 - c0)) < 1e-13
+    # the edge distance is taken from the inputs: with b - a = 0 and Ef = 1e-16,
+    # (Ef - b)/a would round the distance to 1.1e-16
+    S0e = isolated_static(0, 2; a = 1.0, b = 1.0, beta = 1e10, Ef = 1e-16)
+    @test abs(S0e - (-0.5 / (exp(-1e10 * 1e-16) + 1))) < 1e-15
+
+    # panels held at the 16-node minimum must still be refined (reviewer cases,
+    # 70-digit references)
+    for (Ef, beta, NC, ref) in (
+        (-0.9992733714958328, 54691.75995937472, 31, 0.15189520490510135569986),
+        (0.9925480735733742, 5298.661500943369, 11, -0.11277245082296183143419),
+    )
+        Sp = isolated_static(NC, NC; a = 1.0, b = 0.0, beta = beta, Ef = Ef)
+        println("minimum-order panels NC=$NC: S_p=$Sp error=$(abs(Sp - ref))")
+        @test abs(Sp - ref) < 1e-13
+    end
+    # the same first case is still moving after one doubling: a cap of one
+    # doubling throws
+    edges = KPM._fermi_edges(-0.9992733714958328, 1.0, 0.0)
+    err = try
+        KPM._static_tails(edges..., 54691.75995937472, 31; max_doublings = 1)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ErrorException
+    @test err !== nothing && occursin("did not converge", err.msg)
+
+    # the static result reads only P, a, b, NH
+    mu = KPM.kpm_2d(
+        STIFFNESS_HN,
+        STIFFNESS_JL,
+        STIFFNESS_JR,
+        16,
+        STIFFNESS_D,
+        STIFFNESS_D;
+        psi_in_l = STIFFNESS_PSI,
+        psi_in_r = STIFFNESS_PSI,
+    )
+    nodes = KPM.two_energy_nodes(mu, STIFFNESS_A0; b = STIFFNESS_B0, NH = STIFFNESS_D)
+    bare = KPM.TwoEnergyNodes(zeros(ComplexF64, 1, 1), [0.0], nodes.P, nodes.a, nodes.b, nodes.NH)
+    kw = (beta = 8.0, eta = 0.0, Ef = 0.15, volume = 1.0)
+    @test KPM.two_energy_response(bare; kw...) == KPM.two_energy_response(nodes; kw...)
+
+    # resolution guard: beta*a = 1e13 is accepted, anything above throws, in
+    # every entry point and before the moments are used
+    @test isfinite(isolated_static(1, 2; a = 1.0, b = 0.0, beta = 1e13, Ef = -1.0))
+    for (a_g, b_g, Ef_g, beta_g) in (
+        (1.0, 0.0, -1.0, 1.0000001e13),
+        (1.0, 0.0, -1.0, 1e18),   # cold exact edge
+        (1.0, 1.0, 1e-16, 1e15),  # endpoint distance below Float64 resolution
+        (1.0, 1.0, 1e-300, 1e300),
+        (2.0, 0.0, 0.0, 1e308),   # beta*a overflows
+    )
+        @test_throws ArgumentError KPM.two_energy_response(
+            zeros(2, 2),
+            a_g;
+            b = b_g,
+            beta = beta_g,
+            eta = 0.0,
+            Ef = Ef_g,
+            NH = 1,
+            volume = 1.0,
+        )
+        nodes_g = KPM.two_energy_nodes(zeros(2, 2), a_g; b = b_g, NH = 1)
+        @test_throws ArgumentError KPM.two_energy_response(
+            nodes_g;
+            beta = beta_g,
+            eta = 0.0,
+            Ef = Ef_g,
+            volume = 1.0,
+        )
     end
 end
 

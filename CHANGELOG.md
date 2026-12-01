@@ -69,6 +69,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kubo_bastin_cond` throws an `ArgumentError` for `NC ≤ 0`, and the default
   `sigma_min` band scan of the scalar `thermoelectric` sizes its grid from `NC`
   after clamping to the moment table.
+- The static case of `two_energy_response` (`eta = 0`, also used by
+  `superfluid_stiffness` with `eta = 0`) is now the continuum double integral
+  of the kernel-improved moment polynomial against the Fermi divided
+  difference, computed in closed form from the anti-diagonal sums of the
+  moments and the Chebyshev coefficients of the Fermi function. It no longer
+  depends on `Np` or on where `Ef` falls between Gauss–Chebyshev nodes. The
+  former code sampled the Fermi function on the `Np` nodes, which erred by up
+  to ~1e-2 relative once `beta * a * pi / Np` exceeded a few, and replaced the
+  divided difference by the midpoint derivative on a strip of fixed width
+  `1e-8 max(a, 1)` in energy (every pair for `a ≲ 1e-8`). The new value is
+  accurate to about `max(1e-13, 2 NC eps)` times
+  `g_J NH sum|mu_tilde| / (volume a)`, with `mu_tilde` the kernel-improved
+  moment table (measured for `NC` up to 1024, `Ef` inside, at, and outside
+  the band edges). The static case now requires `beta * a <= 1e13` and
+  throws an `ArgumentError` above it, where the Fermi edge is narrower than
+  double precision resolves in `(E - b)/a`. `TwoEnergyNodes` gains the field
+  `P`, and its constructor takes it after `x`. The `eta > 0` path is
+  unchanged. Responses are in `[J]^2 / (energy × volume)`. Inputs are assumed
+  to be of ordinary floating-point magnitude: moment tables or scales near
+  `1e±300` are outside the supported range.
 
 ### Removed
 
