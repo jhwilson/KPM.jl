@@ -349,6 +349,38 @@ const TWO_ENERGY_CASES = (
     end
 end
 
+@testset "two-energy NC above the table is clamped with a warning" begin
+    N = 12
+    mu2D = randn(Xoshiro(7), ComplexF64, N, N)
+    args = (; NH = 40, Np = 30)
+    warning = Regex("two_energy_nodes: NC=$(N + 3) exceeds the number of moments; decreased to $N\\.")
+    reference = KPM.two_energy_nodes(mu2D, 1.7; b = 0.2, args...)
+    nodes = @test_logs (:warn, warning) KPM.two_energy_nodes(
+        mu2D, 1.7; b = 0.2, NC = N + 3, args...)
+    @test nodes.Gamma == reference.Gamma
+    @test nodes.P == reference.P
+    for eta in (0.3, 0.0)
+        physics = (; b = 0.2, beta = 4.0, eta = eta, Ef = 0.1, volume = 2.0)
+        expected = KPM.two_energy_response(mu2D, 1.7; physics..., args...)
+        clamped = @test_logs (:warn, warning) KPM.two_energy_response(
+            mu2D, 1.7; NC = N + 3, physics..., args...)
+        @test clamped == expected
+    end
+    # the default Np = 2NC follows the requested NC, not the reduced one
+    default_grid = @test_logs (:warn, warning) KPM.two_energy_nodes(
+        mu2D, 1.7; b = 0.2, NH = 40, NC = N + 3)
+    wide = KPM.two_energy_nodes(mu2D, 1.7; b = 0.2, NH = 40, Np = 2 * (N + 3))
+    @test size(default_grid.Gamma) == (2 * (N + 3), 2 * (N + 3))
+    @test default_grid.Gamma == wide.Gamma
+    typed = KPM.ConductivityMoments(mu2D, 1.7, 0.2, 40, 1)
+    typed_nodes = @test_logs (:warn, warning) KPM.two_energy_nodes(typed; NC = N + 3, Np = 30)
+    @test typed_nodes.Gamma == reference.Gamma
+    @test_throws ArgumentError KPM.two_energy_nodes(mu2D, 1.7; NC = 0, args...)
+    # a table too small to reconstruct from is rejected without a clamp warning
+    @test_logs @test_throws ArgumentError KPM.two_energy_nodes(
+        mu2D[1:1, 1:1], 1.7; NC = 4, args...)
+end
+
 @testset "TwoEnergyNodes reuse, typed path, allocations, inference" begin
     nodes =
         KPM.two_energy_nodes(mu2D_256, STIFFNESS_A0; b = STIFFNESS_B0, NH = STIFFNESS_D)

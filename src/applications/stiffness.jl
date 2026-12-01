@@ -60,6 +60,11 @@ This is the `O(Np NC^2 + Np^2 NC)` part of [`two_energy_response`](@ref);
 build it once and reuse it to sweep `beta`, `eta`, `omega`, or `Ef`. Index conventions are
 documented on [`TwoEnergyNodes`](@ref). The static case (`eta == 0`) reads only
 the anti-diagonal sums `P`, so it does not depend on `Np`.
+
+`mu2D` must be square with at least 2 moments per axis, and `NC >= 2`. An
+`NC` above the table size is reduced to it with a warning, as in the other
+reconstructions; the default `Np = 2NC` still uses the requested `NC`, so the
+result equals the `NC = size(mu2D, 1)` one at the same `Np`.
 """
 function two_energy_nodes(
     mu2D::AbstractMatrix,
@@ -72,7 +77,7 @@ function two_energy_nodes(
 )
     mu_tilde = _two_energy_moments(mu2D, a, NH, kernel, NC, Np)
     x, _ = gausschebyshevt(Int(Np))
-    C = cos.((0:(Int(NC)-1)) .* acos.(x'))
+    C = cos.((0:(size(mu_tilde, 1)-1)) .* acos.(x'))
     Gamma = transpose(C) * mu_tilde * C
     return TwoEnergyNodes(Gamma, x, _antidiagonal_sums(mu_tilde), a, b, NH)
 end
@@ -82,12 +87,13 @@ end
 function _two_energy_moments(mu2D, a, NH, kernel, NC, Np)
     size(mu2D, 1) == size(mu2D, 2) ||
         throw(ArgumentError("two_energy_nodes: mu2D must be square (got $(size(mu2D)))"))
-    NC >= 2 || throw(ArgumentError("two_energy_nodes: NC must be at least 2 (got $NC)"))
-    size(mu2D, 1) >= NC || throw(
+    size(mu2D, 1) >= 2 || throw(
         ArgumentError(
-            "two_energy_nodes: mu2D size $(size(mu2D)) is smaller than NC=$NC",
+            "two_energy_nodes: mu2D must hold at least 2 moments per axis (got $(size(mu2D)))",
         ),
     )
+    NC >= 2 || throw(ArgumentError("two_energy_nodes: NC must be at least 2 (got $NC)"))
+    NC = _table_nc(NC, size(mu2D, 1), "two_energy_nodes")
     a > 0 || throw(ArgumentError("two_energy_nodes: a must be positive (got $a)"))
     Np > 0 || throw(ArgumentError("two_energy_nodes: Np must be positive (got $Np)"))
     NH > 0 || throw(ArgumentError("two_energy_nodes: NH must be positive (got $NH)"))
