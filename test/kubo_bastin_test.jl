@@ -3,6 +3,7 @@ using LinearAlgebra
 using SparseArrays
 using Random
 using QuadGK
+using Logging
 using KPM
 
 include("ed_reference.jl")
@@ -281,4 +282,271 @@ end
     @test abs(kb(M2, -1.2; beta = 500.0)) <= tail_bound
     @test abs(kb(M1, -0.9995; beta = 1e5) - xref(M1, -0.9995; beta = 1e5)) <=
           exp(-40) * 8 * (1 / (1 - u^2) - 1)
+end
+
+# Node response: the Γ contraction reduced to Fourier coefficients. The
+# references below transcribe the contraction that kubo_bastin_cond evaluated
+# before the reduction (per-node GEMMs over the prepared table).
+function _kb_old_contraction(M, θ)
+    ns = 0:(size(M, 1)-1)
+    x, s = cos(θ), sin(θ)
+    C = cos.(ns .* θ)
+    E = cis.(ns .* θ)
+    U = transpose(M) * C
+    V = M * C
+    WM = @. (x - im * ns * s) * E
+    WN = @. (x + im * ns * s) * conj(E)
+    return real(sum(U .* WM) + sum(V .* WN))
+end
+
+function _kb_old_nodes(a, b, Ef, beta, quad_N, edge_cutoff)
+    θmin = acos(1 - edge_cutoff)
+    edge_breaks = Float64[]
+    t = 2θmin
+    while 0 < t < 1
+        push!(edge_breaks, t, π - t)
+        t *= 2
+    end
+    βa = Float64(beta) * Float64(a)
+    return KPM.fermi_theta_quadrature(
+        (Ef - b) / a,
+        βa,
+        θmin,
+        π - θmin,
+        quad_N;
+        extra_breaks = edge_breaks,
+    )
+end
+
+# kubo_bastin_cond before the node-response reduction (quadrature and contraction
+# verbatim; argument checks and the NC warning omitted)
+function _kb_old(mu2D, a, Ef; b = 0.0, NH, area, beta = Inf, kernel = KPM.JacksonKernel,
+    NC = size(mu2D, 1), quad_N = 8 * NC, edge_cutoff = 1e-3)
+    NC = min(NC, size(mu2D, 1), size(mu2D, 2))
+    μtilde =
+        KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
+    nodes, weights = _kb_old_nodes(a, b, Ef, beta, quad_N, edge_cutoff)
+    isempty(nodes) && return 0.0
+    φ = @. weights / sin(nodes)^3
+    ns = 0:(NC-1)
+    acc = zero(ComplexF64)
+    chunk = max(1, min(length(nodes), cld(1_000_000, NC)))
+    for lo = 1:chunk:length(nodes)
+        hi = min(lo + chunk - 1, length(nodes))
+        θ = transpose(view(nodes, lo:hi))
+        φs = transpose(view(φ, lo:hi))
+        xs = cos.(θ)
+        s = sin.(θ)
+        C = cos.(ns .* θ)
+        E = cis.(ns .* θ)
+        WM = @. (xs - im * ns * s) * E
+        WN = @. (xs + im * ns * s) * conj(E)
+        U = transpose(μtilde) * C
+        V = μtilde * C
+        acc += sum(φs .* (U .* WM)) + sum(φs .* (V .* WN))
+    end
+    return -2 * NH / (area * a^2) * real(acc)
+end
+
+@testset "node response: coefficients reproduce the Γ contraction exactly" begin
+    for NC in (1, 2, 3, 5)
+        θs = collect(range(0.01, π - 0.01; length = 8NC + 3))
+        for n = 1:NC, m = 1:NC, v in (1.0 + 0im, 1.0im)
+            M = zeros(ComplexF64, NC, NC)
+            M[n, m] = v
+            tol = 1e-13 * NC * sum(abs, M)
+            g = KPM._kubo_bastin_coefficients(M)
+            @test length(g) == 2NC
+            series = [real(sum(g[k+1] * cis(k * θ) for k = 0:(2NC-1))) for θ in θs]
+            @test maximum(abs, series - _kb_old_contraction.(Ref(M), θs)) <= tol
+            @test maximum(abs, KPM._fourier_series_real(g, θs) - series) <= tol
+            q = KPM._transport_coefficients(M)
+            @test length(q) == 2NC - 1
+            cheb = [sum(q[k+1] * cos(k * θ) for k = 0:(2NC-2)) for θ in θs]
+            direct = [
+                real(transpose(cos.((0:(NC-1)) .* θ)) * M * cos.((0:(NC-1)) .* θ)) for
+                θ in θs
+            ]
+            @test maximum(abs, cheb - direct) <= tol
+            @test maximum(abs, KPM._chebyshev_series(q, cos.(θs)) - cheb) <= tol
+        end
+    end
+end
+
+# |Δσ| ≤ 1e-12 W S: S = NC Σ|μ̃| bounds the per-node error of either contraction
+# and W = 2NH/(A a²) Σ_j |w_j|/sin³θ_j carries it through the quadrature.
+function _kb_paired(mu, a, b, NH, area, Ef, beta; kernel = KPM.JacksonKernel,
+    NC = min(size(mu)...))
+    σ_new = KPM.kubo_bastin_cond(mu, a, Ef; b, NH, area, beta, kernel, NC)
+    σ_old = _kb_old(mu, a, Ef; b, NH, area, beta, kernel, NC)
+    μt = KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu[1:NC, 1:NC], NC, kernel))
+    S = NC * sum(abs, μt)
+    nodes, weights = _kb_old_nodes(a, b, Ef, beta, 8NC, 1e-3)
+    W = 2NH / (area * a^2) * sum(@. abs(weights) / sin(nodes)^3)
+    # cancellation factor of the quadrature sum: Σ_j |w_j r_j / sin³θ_j| / |Σ_j …|
+    terms = @. weights / sin(nodes)^3 * _kb_old_contraction((μt,), nodes)
+    κ = sum(abs, terms) / abs(sum(terms))
+    return σ_new, σ_old, abs(σ_new - σ_old) / (W * S), κ
+end
+
+@testset "node response: identical nodes, production NC, vs the GEMM contraction" begin
+    worst = 0.0
+    # dense non-Hermitian table
+    for NC in (256, 1024)
+        mu = randn(Xoshiro(NC), ComplexF64, NC, NC)
+        cases = NC == 256 ? [(0.3, Inf), (-0.55, Inf), (0.3, 40.0), (-0.55, 40.0)] :
+                [(0.3, Inf), (-0.55, 40.0)]
+        for (Ef, beta) in cases
+            ratio = _kb_paired(mu, 1.7, 0.2, 100, 3.0, Ef, beta)[3]
+            @test ratio <= 1e-15
+            worst = max(worst, ratio)
+        end
+    end
+    @info "Kubo–Bastin dense random" max_ratio_WS = worst
+
+    # per-axis kernels, and a rectangular table truncated below both sizes
+    worst = 0.0
+    mu = randn(Xoshiro(11), ComplexF64, 300, 256)
+    kv = [KPM.JacksonKernel, KPM.LorentzKernels(3.0)]
+    for (kernel, NC) in ((kv, 256), (KPM.JacksonKernel, 200), (kv, 200)),
+        (Ef, beta) in ((0.3, Inf), (-0.55, 40.0))
+
+        ratio = _kb_paired(mu, 1.7, 0.2, 100, 3.0, Ef, beta; kernel, NC)[3]
+        @test ratio <= 1e-15
+        worst = max(worst, ratio)
+    end
+    @info "Kubo–Bastin per-axis kernels, truncated rectangular table" max_ratio_WS =
+        worst
+
+    # exact moments of the disordered ring
+    N, NC = 120, 256
+    H, J = _kb_ring(N; W = 0.5, rng = Xoshiro(17))
+    ev = eigvals(Hermitian(H))
+    a = 1.05 * (ev[end] - ev[1]) / 2
+    b = (ev[end] + ev[1]) / 2
+    mu = _kb_exact_mu2D(H, J, a, b, NC)
+    worst = rel = κmax = 0.0
+    for Ef in b .+ a .* (-0.4129, 0.2371), beta in (Inf, 40 / a)
+        σ_new, σ_old, ratio, κ = _kb_paired(mu, a, b, N, 1.0, Ef, beta)
+        @test ratio <= 1e-15
+        # relative gate only where σ is not a cancellation: |σ| is at least 1e-3
+        # of the absolute sum of its quadrature terms (κ ≤ 1e3; measured ≲ 1e2)
+        @test κ <= 1e3
+        @test abs(σ_new - σ_old) <= 5e-12 * abs(σ_old)
+        worst = max(worst, ratio)
+        rel = max(rel, abs(σ_new - σ_old) / abs(σ_old))
+        κmax = max(κmax, κ)
+    end
+    @info "Kubo–Bastin ring moments" max_ratio_WS = worst max_rel = rel max_kappa = κmax
+
+    # ComplexF32 moments: coefficients are formed in ComplexF64
+    worst = 0.0
+    for NC in (16, 48)
+        mu = ComplexF32.(randn(Xoshiro(NC), ComplexF64, NC, NC))
+        for (Ef, beta) in ((0.3, Inf), (-0.55, 40.0))
+            ratio = _kb_paired(mu, 1.7, 0.2, 100, 3.0, Ef, beta)[3]
+            @test ratio <= 1e-15
+            worst = max(worst, ratio)
+        end
+    end
+    @info "Kubo–Bastin ComplexF32 moments" max_ratio_WS = worst
+end
+
+@testset "node response: reuse, typed construction, edge orders" begin
+    NC = 40
+    mu = randn(Xoshiro(3), ComplexF64, NC, NC)
+    a, b, NH, area = 1.7, 0.2, 50, 2.0
+    r = KPM.kubo_bastin_response(mu, a; b, NH)
+    @test r isa KPM.KuboBastinResponse
+    @test length(r.g) == 2NC && (r.a, r.b, r.NH) == (a, b, NH)
+    for Ef in (-0.9, 0.1, 0.6), beta in (Inf, 0.0, 7.0)
+        @test KPM.kubo_bastin_cond(r, Ef; area, beta) ==
+              KPM.kubo_bastin_cond(mu, a, Ef; b, NH, area, beta)
+    end
+    lk = KPM.LorentzKernels(4.0)
+    rl = KPM.kubo_bastin_response(mu, a; b, NH, kernel = lk, NC = 24)
+    @test length(rl.g) == 48
+    @test KPM.kubo_bastin_cond(rl, 0.1; area) ==
+          KPM.kubo_bastin_cond(mu, a, 0.1; b, NH, area, kernel = lk, NC = 24)
+    r_big = @test_logs (:warn, r"NC=60 exceeds") KPM.kubo_bastin_response(
+        mu,
+        a;
+        b,
+        NH,
+        NC = 60,
+    )
+    @test r_big.g == r.g
+    @test_throws ArgumentError KPM.kubo_bastin_response(mu, -1.0; NH)
+    @test_throws ArgumentError KPM.kubo_bastin_response(mu, a; NH = 0)
+    @test_throws ArgumentError KPM.kubo_bastin_cond(r, 0.1; area = 0.0)
+    @test_throws ArgumentError KPM.kubo_bastin_cond(r, 0.1; area, beta = -1.0)
+
+    m = KPM.ConductivityMoments(mu, a, b, NH, 4)
+    rm = KPM.kubo_bastin_response(m)
+    @test rm.g == r.g && (rm.a, rm.b, rm.NH) == (r.a, r.b, r.NH)
+    @test KPM.kubo_bastin_cond(rm, 0.1; area) == KPM.kubo_bastin_cond(m, 0.1; area)
+    @test_throws ArgumentError KPM.kubo_bastin_response(m; b = 0.0)
+    @test_throws ArgumentError KPM.kubo_bastin_response(m; NH = 3)
+
+    @test (@inferred KPM.kubo_bastin_cond(r, 0.1; area)) isa Float64
+    θs = collect(range(0.1, 3.0; length = 50))
+    @test (@inferred KPM._fourier_series_real(r.g, θs)) isa Vector{Float64}
+    @test (@inferred KPM._chebyshev_series(randn(7), cos.(θs))) isa Vector{Float64}
+    if VERSION >= v"1.11"
+        # per-call allocation is O(nodes), never O(nodes · NC)
+        for NCa in (64, 512)
+            mua = randn(Xoshiro(5), ComplexF64, NCa, NCa)
+            ra = KPM.kubo_bastin_response(mua, a; b, NH)
+            KPM.kubo_bastin_cond(ra, 0.1; area)
+            bytes = @allocated KPM.kubo_bastin_cond(ra, 0.1; area)
+            nodes = length(first(_kb_old_nodes(a, b, 0.1, Inf, 8NCa, 1e-3)))
+            @test bytes <= 200 * nodes + 50_000
+        end
+    end
+
+    # NC = 1 (sum and difference frequencies coincide) and NC = 2 (vanishing
+    # top coefficient)
+    for N1 in (1, 2)
+        mu1 = randn(Xoshiro(N1), ComplexF64, N1, N1)
+        r1 = KPM.kubo_bastin_response(mu1, a; b, NH)
+        @test length(r1.g) == 2N1
+        for (Ef, beta) in ((0.1, Inf), (0.1, 5.0))
+            σ1 = KPM.kubo_bastin_cond(r1, Ef; area, beta)
+            @test isfinite(σ1)
+            @test σ1 ≈ _kb_old(mu1, a, Ef; b, NH, area, beta) rtol = 1e-12
+        end
+    end
+end
+
+@testset "node response: argument checks precede the reduction; type invariants" begin
+    calls = Ref(0)
+    counting(n, N) = (calls[] += 1; 1.0)
+    mu = ones(ComplexF64, 3, 3)
+    # NC = 5 would be clamped with a warning; an invalid reconstruction argument
+    # must throw first, without touching the table
+    for bad in ((; area = -1.0), (; area = 1.0, beta = -1.0),
+        (; area = 1.0, quad_N = 0), (; area = 1.0, edge_cutoff = 1.0))
+
+        @test_logs min_level = Logging.Warn begin
+            @test_throws ArgumentError KPM.kubo_bastin_cond(
+                mu,
+                1.0,
+                0.0;
+                NH = 1,
+                NC = 5,
+                kernel = counting,
+                bad...,
+            )
+        end
+    end
+    @test calls[] == 0
+
+    g = ComplexF64[1, 0]
+    @test KPM.KuboBastinResponse(g, 1.0, 0.0, 1) isa KPM.KuboBastinResponse
+    @test_throws ArgumentError KPM.KuboBastinResponse(ComplexF64[0, 0, 1], 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.KuboBastinResponse(ComplexF64[], 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.KuboBastinResponse(g, 0.0, 0.0, 1)
+    @test_throws ArgumentError KPM.KuboBastinResponse(g, Inf, 0.0, 1)
+    @test_throws ArgumentError KPM.KuboBastinResponse(g, 1.0, NaN, 1)
+    @test_throws ArgumentError KPM.KuboBastinResponse(g, 1.0, 0.0, 0)
 end

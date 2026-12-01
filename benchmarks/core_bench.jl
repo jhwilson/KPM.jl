@@ -23,6 +23,7 @@ const BENCH_SECONDS = 60
 # the baseline laptop; 64 keeps the same path practical while retaining a
 # meaningful block-size comparison. The actual size is in every result JSON.
 const COND_NC = 64
+const KB_NC = 512
 const CASE_FILTER = Regex(get(ENV, "KPM_BENCH_FILTER", ""))
 
 """
@@ -268,13 +269,15 @@ function main()
          psi3d = KPM.random_phase_vectors(Xoshiro(SEED), 1 << 12, 4))
     end
     for NC in (16, 32), (suffix, kwargs) in (("default", NamedTuple()), ("arr_size$(NC)", (arr_size = NC,)))
-        # kpm_3d does not consult kpm_2d_blocking; the default mirrors its
-        # keyword defaults (arr_size = 3, right_block = min(NC, 16)) and must
-        # change with them.
-        used = (arr_size = get(kwargs, :arr_size, 3), right_block = min(NC, 16))
+        # kpm_3d resolves its blocking with kpm_2d_blocking once it accepts
+        # `workspace_bytes`; before that its defaults were 3 and min(NC, 16).
         bench!(cases, "kpm_3d_NH4096_NC$(NC)_NR4_$(suffix)",
                "NH=4096 (64x64 periodic square, bond disorder 0.5), NC=$(NC), NR=4, vertices (Jx, Jy, Jx-Jy), $(suffix)";
-               blocking = () -> used) do
+               blocking = () -> if any(m -> :workspace_bytes in Base.kwarg_decl(m), methods(KPM.kpm_3d))
+                   KPM.kpm_2d_blocking(1 << 12, 4, NC; kwargs...)
+               else
+                   (arr_size = get(kwargs, :arr_size, 3), right_block = min(NC, 16))
+               end) do
             (; Hn3d, Jx3d, Jy3d, Jd3d, psi3d) = lattice3d()
             () -> KPM.kpm_3d(Hn3d, Jx3d, Jy3d, Jd3d, Int64(NC), Int64(4), Int64(1 << 12); psi_in = psi3d, kwargs...)
         end
@@ -350,6 +353,28 @@ function main()
         Vpp = KPM.random_phase_vectors(Xoshiro(SEED), 1 << 18, 8)
         Vp = copy(Vpp)
         () -> KPM.chebyshev_iter_single(Hi, Vpp, Vp)
+    end
+
+    # Kubo–Bastin reconstruction: a 64-point Fermi-energy sweep on a fixed
+    # synthetic moment table. The raw-moment call exists on every revision;
+    # the response form only where `kubo_bastin_response` does.
+    kubo_bastin_inputs() = get!(shared, :kubo_bastin) do
+        (mu = randn(Xoshiro(SEED), ComplexF64, KB_NC, KB_NC),
+         Efs = collect(range(-0.9, 0.9; length = 64)))
+    end
+    bench!(cases, "kubo_bastin_cond_NC$(KB_NC)_Ef64",
+           "synthetic NC=$(KB_NC) moment table, 64 Fermi energies, beta=Inf, raw-moment calls") do
+        (; mu, Efs) = kubo_bastin_inputs()
+        () -> [KPM.kubo_bastin_cond(mu, 1.0, Ef; NH = 1000, area = 1.0) for Ef in Efs]
+    end
+    bench!(cases, "kubo_bastin_response_NC$(KB_NC)_Ef64",
+           "synthetic NC=$(KB_NC) moment table, 64 Fermi energies, beta=Inf, one response build") do
+        (; mu, Efs) = kubo_bastin_inputs()
+        response = KPM.kubo_bastin_response
+        () -> begin
+            r = response(mu, 1.0; NH = 1000)
+            [KPM.kubo_bastin_cond(r, Ef; area = 1.0) for Ef in Efs]
+        end
     end
 
     println("Julia $(VERSION), threads $(Threads.nthreads()), BLAS threads $(BLAS.get_num_threads())")

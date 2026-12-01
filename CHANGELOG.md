@@ -48,6 +48,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   exact-trace odd moments vanish by a unitary symmetry, and `:ODD` is refused.
   Supplied probes with grossly wrong normalization are rejected, and
   reconstruction arguments are validated before any moments are computed.
+- `kpm_3d` and `kpm_3d!` choose their blocking with `kpm_2d_blocking`
+  (`arr_size`, `right_block`, new `workspace_bytes`, all `:auto`), replacing
+  the fixed `arr_size = 3`. The budget covers the inner `kpm_2d` workspace
+  only. Explicit block sizes keep their meaning, and `kpm_2d_blocking` no
+  longer reads `KPM_WORKSPACE_BYTES` when `arr_size` is explicit. When
+  `arr_size ≥ NC` the left Chebyshev states are computed once instead of once
+  per outer order. `kpm_3d!` rejects an output smaller than `NC × NC × NC`
+  before writing to it.
 - `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
   `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
   bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when
@@ -75,14 +83,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of copying a column of the weight table at every step.
 - `dc_long` throws an `ArgumentError` when its workspaces `ψr`, `ψ0` and
   `ψall_r` share memory.
+- Kubo–Bastin and Kubo–Greenwood reconstruction (`kubo_bastin_cond`,
+  `transport_distribution`, `transport_integrals`, `thermoelectric`) now
+  costs O(nodes · NC) per evaluation after one O(NC²) reduction of the
+  moments, instead of O(nodes · NC²).
+- `kubo_bastin_cond` throws an `ArgumentError` for `NC ≤ 0`, and the default
+  `sigma_min` band scan of the scalar `thermoelectric` sizes its grid from `NC`
+  after clamping to the moment table.
+- The static case of `two_energy_response` (`eta = 0`, also used by
+  `superfluid_stiffness` with `eta = 0`) is now the continuum double integral
+  of the kernel-improved moment polynomial against the Fermi divided
+  difference, computed in closed form from the anti-diagonal sums of the
+  moments and the Chebyshev coefficients of the Fermi function. It no longer
+  depends on `Np` or on where `Ef` falls between Gauss–Chebyshev nodes. The
+  former code sampled the Fermi function on the `Np` nodes, which erred by up
+  to ~1e-2 relative once `beta * a * pi / Np` exceeded a few, and replaced the
+  divided difference by the midpoint derivative on a strip of fixed width
+  `1e-8 max(a, 1)` in energy (every pair for `a ≲ 1e-8`). The new value is
+  accurate to about `max(1e-13, 2 NC eps)` times
+  `g_J NH sum|mu_tilde| / (volume a)`, with `mu_tilde` the kernel-improved
+  moment table (measured for `NC` up to 1024, `Ef` inside, at, and outside
+  the band edges). The static case now requires `beta * a <= 1e13` and
+  throws an `ArgumentError` above it, where the Fermi edge is narrower than
+  double precision resolves in `(E - b)/a`. `TwoEnergyNodes` gains the field
+  `P`, and its constructor takes it after `x`. The `eta > 0` path is
+  unchanged. Responses are in `[J]^2 / (energy × volume)`. Inputs are assumed
+  to be of ordinary floating-point magnitude: moment tables or scales near
+  `1e±300` are outside the supported range.
 
 ### Removed
 
 - `d_dc_cond_old`, `Lambda_nm`, and the unused `broadcast_dot_1d_1d!` and
   `broadcast_dot_reduce_avg_2d_1d!` helpers.
+- The `JTn1HJψr` and `sub_*` workspace keywords of `kpm_3d!`; the inner
+  workspace is now allocated from the chosen blocking.
 
 ### Added
 
+- `KuboBastinResponse` (`kubo_bastin_response`) and `TransportResponse`
+  (`transport_response`): a conductivity moment table reduced once to the
+  Fourier or Chebyshev coefficients of its node contraction, for sweeps of
+  `kubo_bastin_cond`, `transport_distribution`, `transport_integrals` and
+  `thermoelectric` over Fermi energy, chemical potential and temperature.
 - `CurrentMoments`, `current_moments`, and the typed `optical_cond` API, which
   accepts physical energies and returns two-dimensional conductivity in
   `e^2/h`.
@@ -90,3 +132,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Documentation of the `g_J` rule for `superfluid_stiffness` and
   `diamagnetic_term`: 1 for the reduced `(c↑, c†↓)` layout, 1/2 for a full
   `(c, c†)` Nambu layout.
+- `two_energy_nodes` and `TwoEnergyNodes`: the node contraction of the 2D
+  moments, built once and passed to `two_energy_response` to sweep `beta`,
+  `eta`, `omega`, or `Ef` at `O(Np^2)` cost per point without an `Np × Np`
+  allocation.

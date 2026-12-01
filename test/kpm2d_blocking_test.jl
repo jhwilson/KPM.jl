@@ -234,6 +234,160 @@ end
     @test got ≈ ref rtol = 1e-12 atol = 1e-12
 end
 
+# Counts column products with H, split by destination: the left chain writes
+# the K_left-slot block or the plain staging matrix ψw; the right and outer
+# rings have 3 slots, so K_left must not be 3.
+struct _CountingH{M}
+    A::M
+    K_left::Int
+    left::Base.RefValue{Int}
+    other::Base.RefValue{Int}
+end
+_CountingH(A, K_left) = _CountingH(A, K_left, Ref(0), Ref(0))
+
+function _count_product!(op::_CountingH, y)
+    P = y isa SubArray ? parent(y) : y
+    if P isa Matrix || (ndims(P) == 3 && size(P, 3) == op.K_left)
+        op.left[] += size(y, 2)
+    else
+        op.other[] += size(y, 2)
+    end
+    return nothing
+end
+
+function LinearAlgebra.mul!(
+    y::AbstractVecOrMat,
+    op::_CountingH,
+    x::AbstractVecOrMat,
+    α::Number,
+    β::Number,
+)
+    _count_product!(op, y)
+    return mul!(y, op.A, x, α, β)
+end
+
+@testset "kpm_3d blockings vs dense reference, distinct probes" begin
+    rng = Xoshiro(807)
+    NH, NR, NC = 14, 3, 7
+    H = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H ./= 1.2 * opnorm(H)
+    Jα = randn(rng, ComplexF64, NH, NH)
+    Jβ = randn(rng, ComplexF64, NH, NH)
+    Jγ = randn(rng, ComplexF64, NH, NH)
+    @test min(norm(Jα * Jβ - Jβ * Jα), norm(Jβ * Jγ - Jγ * Jβ), norm(Jα * Jγ - Jγ * Jα)) > 1
+    ψl = KPM.random_phase_vectors(rng, NH, NR)
+    ψr = KPM.random_phase_vectors(rng, NH, NR)
+    # Set from the arr_size = 3 implementation on this fixture: worst 8.1e-15
+    # absolute (|μ| ≈ 3.1) and 1.8e-14 relative (|μ| ≈ 0.12); |μ| ≥ 0.054.
+    within(got, ref) = all(abs.(got .- ref) .<= 1e-13 .+ 1e-13 .* abs.(ref))
+    ref = _kpm3d_dense_reference(H, Jα, Jβ, Jγ, ψl, ψr, NC)
+
+    # Automatic blocking under explicit budgets just at and just below the
+    # full left block.
+    full = KPM.kpm_2d_blocking(NH, NR, NC; arr_size = NC).bytes
+    @test KPM.kpm_2d_blocking(NH, NR, NC; workspace_bytes = full).arr_size == NC
+    @test KPM.kpm_2d_blocking(NH, NR, NC; workspace_bytes = full - 1).arr_size == NC - 1
+    # Plus left tiles 3+3+1 with right tiles 2+2+2+1, one left slot short of
+    # NC, exactly NC, and more than NC.
+    for kw in (
+        (workspace_bytes = full,),
+        (workspace_bytes = full - 1,),
+        (arr_size = 3, right_block = 2),
+        (arr_size = NC - 1, right_block = 4),
+        (arr_size = NC, right_block = 3),
+        (arr_size = NC + 3, right_block = 4),
+    )
+        got = KPM.kpm_3d(H, Jα, Jβ, Jγ, NC, NR, NH; psi_in_l = ψl, psi_in_r = ψr, kw...)
+        @test within(got, ref)
+    end
+
+    # Explicit block sizes do not read the environment budget.
+    withenv("KPM_WORKSPACE_BYTES" => "-1") do
+        got = KPM.kpm_3d(
+            H,
+            Jα,
+            Jβ,
+            Jγ,
+            NC,
+            NR,
+            NH;
+            psi_in_l = ψl,
+            psi_in_r = ψr,
+            arr_size = 5,
+            right_block = 2,
+        )
+        @test within(got, ref)
+        @test_throws ArgumentError KPM.kpm_3d(
+            H,
+            Jα,
+            Jβ,
+            Jγ,
+            NC,
+            NR,
+            NH;
+            psi_in_l = ψl,
+            psi_in_r = ψr,
+        )
+    end
+
+    # kpm_3d! overwrites its output.
+    μ = randn(rng, ComplexF64, NC, NC, NC)
+    KPM.kpm_3d!(H, Jα, Jβ, Jγ, NC, NR, NH, μ, ψl, ψr; workspace_bytes = full)
+    @test within(μ, ref)
+
+    # An undersized output is rejected before anything is written.
+    sentinel = complex(7.0, -7.0)
+    for dims in ((NC - 1, NC, NC), (NC, NC, NC - 1))
+        short = fill(sentinel, dims)
+        @test_throws ArgumentError KPM.kpm_3d!(H, Jα, Jβ, Jγ, NC, NR, NH, short, ψl, ψr)
+        @test all(==(sentinel), short)
+    end
+
+    # No state survives between calls that share the caller's workspaces:
+    # change the left probe, then H.
+    ws = (
+        ψ0r = zeros(ComplexF64, NH, NR),
+        ψall_r = zeros(ComplexF64, NH, NR, 3),
+        ψ0l = zeros(ComplexF64, NH, NR),
+    )
+    ψl2 = KPM.random_phase_vectors(rng, NH, NR)
+    H2 = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H2 ./= 1.2 * opnorm(H2)
+    for (Hc, ψlc) in ((H, ψl), (H, ψl2), (H2, ψl2))
+        KPM.kpm_3d!(Hc, Jα, Jβ, Jγ, NC, NR, NH, μ, ψlc, ψr; workspace_bytes = full, ws...)
+        @test within(μ, _kpm3d_dense_reference(Hc, Jα, Jβ, Jγ, ψlc, ψr, NC))
+    end
+
+    # The left block is built once when it holds all NC states. Regenerated
+    # with K_left = NC - 1, each p costs NC left products: the starter, NC - 3
+    # recurrence steps in the first tile and 2 wrap steps. CPU only: the
+    # counting wrapper has no device method.
+    if !KPM.whichcore()
+        for (K_left, left_products) in ((NC, NC - 1), (NC + 2, NC - 1), (NC - 1, NC^2))
+            op = _CountingH(H, K_left)
+            kw = (psi_in_l = ψl, psi_in_r = ψr, arr_size = K_left, right_block = 4)
+            got = KPM.kpm_3d(op, Jα, Jβ, Jγ, NC, NR, NH; kw...)
+            @test got == KPM.kpm_3d(H, Jα, Jβ, Jγ, NC, NR, NH; kw...)
+            @test op.left[] == left_products * NR
+        end
+    end
+
+    ref2 = _kpm3d_dense_reference(H, Jα, Jβ, Jγ, ψl, ψr, 2)
+    got2 = KPM.kpm_3d(
+        H,
+        Jα,
+        Jβ,
+        Jγ,
+        2,
+        NR,
+        NH;
+        psi_in_l = ψl,
+        psi_in_r = ψr,
+        workspace_bytes = 1 << 20,
+    )
+    @test within(got2, ref2)
+end
+
 @testset "kpm_1d and current dense references" begin
     rng = Xoshiro(805)
     NH, NR, NC = 20, 3, 24
