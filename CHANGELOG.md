@@ -62,14 +62,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bdg_restore!` is all-or-nothing: a checkpoint that fails validation or
   conversion leaves the operator unchanged, and a non-finite saved μ throws.
   The restart warning reports a differing μ.
-- The accumulation step of `chebyshev_action!` (and so of `evolve`,
-  `fermi_projector`, `chern_marker`) and `dc_long` is type-stable and makes
-  one threaded call per recurrence step instead of one per output slot. In
-  the 8-thread benchmark (`NR = 8`, `K = 2`) a step allocates 92 times instead
-  of 249, almost all of it the cost of the two `Threads.@threads` calls
-  (recurrence and accumulation). Results are bit-identical.
+- On the CPU, the split accumulation behind `chebyshev_action!` (and so
+  `evolve`, `fermi_projector`, `chern_marker`) and `dc_long`, taken when the
+  number of active output slots is at most the thread count, is type-stable
+  and makes one threaded call per recurrence step instead of one per slot. In
+  the `chebyshev_action_slots_NH65536_NC{512,1024}_NR8_K2` benchmarks (8
+  threads, supplied slots; increment from NC = 512 to 1024) a recurrence step
+  allocates 92 times instead of 249, almost all of it the cost of the two
+  `Threads.@threads` calls. Results are bit-identical for workspaces that do
+  not share memory.
 - `dc_long` passes its kernel weights to the accumulation as column views
   instead of copying a column of the weight table at every step.
+- `dc_long` throws an `ArgumentError` when its workspaces `ψr`, `ψ0` and
+  `ψall_r` share memory.
 
 ### Removed
 

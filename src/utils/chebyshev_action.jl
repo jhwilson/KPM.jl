@@ -199,8 +199,11 @@ function finer_mt_broadcast_assign!(y_all, x, c_all, idx)
         if split_by_col
             @inbounds view(y_all[j], :, i) .+= view(x, :, i) .* c_all[j]
         else
+            # Linear views go through a 2D view: a plain Matrix would be
+            # reshaped into a new vector header on every call, a view lazily.
             r = _piece_range(length(x), N_splits, i)
-            @inbounds view(y_all[j], r) .+= view(x, r) .* c_all[j]
+            yv, xv = view(y_all[j], :, :), view(x, :, :)
+            @inbounds view(yv, r) .+= view(xv, r) .* c_all[j]
         end
     end
 

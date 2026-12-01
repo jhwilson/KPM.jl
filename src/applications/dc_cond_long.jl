@@ -50,7 +50,8 @@ averaged result. `verbose ≥ 1` shows a progress bar.
 Workspaces (overwritten): `ψr` (`NH × 2NR × length(NC_all)`) holds the
 accumulated `A_NC [ψ, Jα ψ]`, `ψ0` (`NH × 2NR`) the start block and `ψall_r`
 (`NH × 2NR × 2`) the recurrence ring buffer; all `dt_cplx`, allocated on the
-active device by default.
+active device by default. The three must be independent storage: workspaces
+that share memory throw an `ArgumentError` before any of them is written.
 
 Device: `H_norm` and `Jα` are materialized as plain sparse matrices on the
 host and then moved to the active device (a `Hermitian`-wrapped CuSparse
@@ -77,6 +78,15 @@ function dc_long(
 )
     kernel isa AbstractArray &&
         throw(ArgumentError("dc_long: kernel must be a single function, not a vector."))
+    # the accumulation runs all output slots concurrently with the recurrence
+    # slot as source, so shared storage would make the result schedule-dependent
+    (
+        Base.mightalias(ψr, ψ0) ||
+        Base.mightalias(ψr, ψall_r) ||
+        Base.mightalias(ψ0, ψall_r)
+    ) && throw(
+        ArgumentError("dc_long: workspaces ψr, ψ0 and ψall_r must not share memory."),
+    )
     check_hermitian(H, "dc_long")
     H_rescale_factor = KPM.dt_real(H_rescale_factor)
     # centre before narrowing: Float64(Ef) - b can lose a small offset from a large b

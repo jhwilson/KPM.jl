@@ -314,3 +314,21 @@ KPM.whichcore() || @testset "per-step allocations stay at the threading floor" b
         @test (allocs[128] - allocs[64]) / 64 <= bound
     end
 end
+
+_accumulate_allocations(Y, ys, x, c) =
+    @allocations KPM.broadcast_assign!(Y, ys, x, c, length(c))
+
+# Exercised only on multi-threaded runs (CI is single-threaded): with fewer
+# probe columns than threads the accumulation splits each slot into linear
+# pieces, which must allocate no more than one empty @threads call.
+KPM.whichcore() ||
+    Threads.nthreads() == 1 ||
+    @testset "linear-split accumulation stays at the threading floor" begin
+        NH = 4097
+        x = randn(Xoshiro(29), ComplexF64, NH, 1)
+        Y = zeros(ComplexF64, NH, 1, 2)
+        ys = [view(Y, :, :, j) for j = 1:2]
+        c = [0.3 + 0.1im, -0.2 + 0.4im]
+        _accumulate_allocations(Y, ys, x, c)
+        @test _accumulate_allocations(Y, ys, x, c) <= _empty_threads_allocations()
+    end
