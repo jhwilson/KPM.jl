@@ -298,17 +298,20 @@ Output: `mu`, a 3D `ComplexF64` array with implemented layout
     Current operator. A sparse 2D array.
 
   - `NC`
-    Integer. KPM cutoff order.
+    Integer. KPM cutoff order; at least 2 (smaller values throw an
+    `ArgumentError`).
 
   - `NR`
-    Integer. Number of random vectors to choose from. When skipped, understood as NR=1.
+    Integer. Number of probe columns. Required.
 
   - `NH`
     Integer. Dimension of H, Jα, Jβ and Jγ
 
   - `mu`
-    Output, at least `NC × NC × NC`. The slices `mu[:, :, 1:NC]` are
-    overwritten, not accumulated into.
+    Output, at least `NC × NC × NC` (checked before anything is written; an
+    `ArgumentError` otherwise). The slices `mu[:, :, 1:NC]` are overwritten,
+    not accumulated into. `mu` is a host array also when a GPU device is
+    active: the moments are written on the host, as in `kpm_2d!`.
 
   - `psi_in_l`, `psi_in_r`
     Left and right probe blocks, size `(NH, NR)`. Not modified and not
@@ -328,6 +331,11 @@ Output: `mu`, a 3D `ComplexF64` array with implemented layout
 
   - `verbose`
     Print the blocking and progress when `≥ 1`.
+
+  - `ψ0r`, `ψ0l` (`NH × NR`), `ψall_r` (`NH × NR × 3`)
+    Optional outer workspaces, allocated on the active device by default. A
+    supplied workspace must reside where the operators do (on the device when
+    a GPU is active).
 """
 function kpm_3d! end
 
@@ -342,8 +350,9 @@ order `(Jalpha, Jbeta, Jgamma)`. For the paper tensor
 `Gamma[n,m,p] = Tr[Jalpha T_n Jbeta T_m Jgamma T_p]/D`, use
 `Gamma[n,m,p] = mu[m,n,p]`.
 
-`psi_in` supplies identical left and right probes. Alternatively,
-`psi_in_l` and `psi_in_r` may be supplied separately. `arr_size`,
+`NC ≥ 2` is required (an `ArgumentError` otherwise), and `NR` is the number
+of probe columns. `psi_in` supplies identical left and right probes.
+Alternatively, `psi_in_l` and `psi_in_r` may be supplied separately. `arr_size`,
 `right_block` and `workspace_bytes` set the blocking as in [`kpm_3d!`](@ref).
 """
 function kpm_3d end
@@ -765,7 +774,8 @@ block defaults to `min(NC, 16)`; the left block is the largest that fits
 `(arr_size + right_block + 7)` recurrence blocks plus the
 `right_block × arr_size` result buffer in the budget, capped at `NC`. Explicit
 integer block sizes always take precedence and are not checked against the
-budget. The returned `bytes` is the footprint of that choice (the host
+budget; with an explicit `arr_size` the automatic budget (environment or
+device memory) is not consulted at all. The returned `bytes` is the footprint of that choice (the host
 `NC × NC` moment matrix is extra).
 """
 function kpm_2d_blocking(
@@ -781,15 +791,20 @@ function kpm_2d_blocking(
     NC >= 2 || throw(ArgumentError("NC must be at least 2 (got $NC)"))
     block_bytes = Int(NH) * Int(NR) * sizeof(dt_cplx)
 
-    budget = if workspace_bytes === :auto
+    # Only an automatic left block needs the budget: an explicit arr_size never
+    # reads KPM_WORKSPACE_BYTES or queries the device.
+    budget = if workspace_bytes isa Integer
+        Int(workspace_bytes)
+    elseif workspace_bytes !== :auto
+        throw(ArgumentError("workspace_bytes must be :auto or an integer"))
+    elseif arr_size === :auto
         env = get(ENV, "KPM_WORKSPACE_BYTES", "")
         isempty(env) ? Int(_kpm2d_auto_budget(ACTIVE_DEVICE[])) : parse(Int, env)
-    elseif workspace_bytes isa Integer
-        Int(workspace_bytes)
     else
-        throw(ArgumentError("workspace_bytes must be :auto or an integer"))
+        nothing
     end
-    budget >= 0 || throw(ArgumentError("workspace_bytes must be nonnegative"))
+    budget === nothing || budget >= 0 ||
+        throw(ArgumentError("workspace_bytes must be nonnegative"))
 
     K_right = if right_block === :auto
         min(Int(NC), 16)
@@ -1144,6 +1159,8 @@ function kpm_3d!(
     # do not enforce normalization
     @assert (size(psi_in_r) == (NH, NR)) "`psi_in_r` has size $(size(psi_in_r)) but expecting $(NH), $(NR)"
     @assert (size(psi_in_l) == (NH, NR)) "`psi_in_l` has size $(size(psi_in_l)) but expecting $(NH), $(NR)"
+    all(k -> size(μ, k) >= NC, 1:3) ||
+        throw(ArgumentError("μ must be at least $NC × $NC × $NC (got $(size(μ)))"))
     blocking = kpm_2d_blocking(
         NH,
         NR,

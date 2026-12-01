@@ -51,8 +51,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kpm_3d` and `kpm_3d!` choose their blocking with `kpm_2d_blocking`
   (`arr_size`, `right_block`, new `workspace_bytes`, all `:auto`), replacing
   the fixed `arr_size = 3`. The budget covers the inner `kpm_2d` workspace
-  only. Explicit block sizes keep their meaning. When `arr_size ≥ NC` the
-  left Chebyshev states are computed once instead of once per outer order.
+  only. Explicit block sizes keep their meaning, and `kpm_2d_blocking` no
+  longer reads `KPM_WORKSPACE_BYTES` when `arr_size` is explicit. When
+  `arr_size ≥ NC` the left Chebyshev states are computed once instead of once
+  per outer order. `kpm_3d!` rejects an output smaller than `NC × NC × NC`
+  before writing to it.
 - `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
   `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
   bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when
