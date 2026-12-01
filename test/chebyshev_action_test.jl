@@ -276,3 +276,41 @@ end
         slots = (w, zeros(ComplexF64, NH + 1, NR)),
     )
 end
+
+_action_allocations(out, H, V, C, slots) =
+    @allocations KPM.chebyshev_action!(out, H, V, C; slots = slots, check_every = 0)
+
+_recurrence_allocations(H, slots) =
+    @allocations KPM.chebyshev_iter_single(H, slots[1], slots[2])
+
+function _empty_threads_allocations()
+    loop() = Threads.@threads for i = 1:Threads.nthreads()
+    end
+    loop()
+    return @allocations loop()
+end
+
+# CPU-only: on the GPU device @allocations also counts host staging buffers.
+KPM.whichcore() || @testset "per-step allocations stay at the threading floor" begin
+    # Doubling NC at fixed NH, NR, K with supplied slots isolates per-step
+    # allocations. Beyond the recurrence step itself (whose count depends on
+    # the thread count and, on Julia 1.10, on SparseArrays allocating inside
+    # every 5-arg mul!) the accumulation may cost one @threads call. NH·NR is
+    # above the serial cutoff; K ≤ nthreads takes the split accumulation path.
+    NH, NR = 4096, 8
+    H = spdiagm(-1 => fill(0.4 + 0im, NH - 1), 1 => fill(0.4 + 0im, NH - 1))
+    V = KPM.random_phase_vectors(Xoshiro(17), NH, NR)
+    slots = (zeros(ComplexF64, NH, NR), zeros(ComplexF64, NH, NR))
+    _recurrence_allocations(H, slots)
+    bound = _recurrence_allocations(H, slots) + _empty_threads_allocations() + 8
+    for K in unique((1, min(2, Threads.nthreads())))
+        out = zeros(ComplexF64, NH, NR, K)
+        allocs = Dict{Int,Int}()
+        for NC in (64, 128)
+            C = fill(1 / NC, NC, K)
+            _action_allocations(out, H, V, C, slots)
+            allocs[NC] = _action_allocations(out, H, V, C, slots)
+        end
+        @test (allocs[128] - allocs[64]) / 64 <= bound
+    end
+end

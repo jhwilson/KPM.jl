@@ -62,6 +62,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bdg_restore!` is all-or-nothing: a checkpoint that fails validation or
   conversion leaves the operator unchanged, and a non-finite saved μ throws.
   The restart warning reports a differing μ.
+- The accumulation step of `chebyshev_action!` (and so of `evolve`,
+  `fermi_projector`, `chern_marker`) and `dc_long` is type-stable and makes
+  one threaded call per recurrence step instead of one per output slot. In
+  the 8-thread benchmark (`NR = 8`, `K = 2`) a step allocates 92 times instead
+  of 249, almost all of it the cost of the two `Threads.@threads` calls
+  (recurrence and accumulation). Results are bit-identical.
 
 ### Removed
 

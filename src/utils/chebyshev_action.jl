@@ -185,44 +185,33 @@ function mt_broadcast_assign!(y_all, x, c_all, idx)
 end
 
 function finer_mt_broadcast_assign!(y_all, x, c_all, idx)
-    # copying x to y_all (list of list), multiplying by kernel_vecs_Tn
+    # Split each output slot by column, or into nthreads linear pieces when x
+    # has fewer columns than threads. All (slot, piece) pairs share one
+    # @threads call and the views are built inside the body, so a call
+    # allocates only what @threads itself does, independent of the step.
     x_cols = size(x, 2)
     split_by_col = x_cols >= Threads.nthreads()
-    if split_by_col
-        N_splits = x_cols
-        xv_all = map(i -> view(x, :, i), 1:x_cols)
-        yv_all = map(j -> map(i -> view(y_all[j], :, i), 1:x_cols), idx)
-    else
-        N_splits = Threads.nthreads()
-        xv_all = _split_vector(x, N_splits)
-        yv_all = map(j -> _split_vector(y_all[j], N_splits), idx)
-    end
+    N_splits = split_by_col ? x_cols : Threads.nthreads()
 
-    for (j_idx, j) in enumerate(idx)
-        yjv_all = yv_all[j_idx]
-        cj = c_all[j]
-        Threads.@threads for i = 1:length(xv_all)
-            @inbounds yjv_all[i] .+= xv_all[i] .* cj
+    Threads.@threads for t = 1:(length(idx)*N_splits)
+        j_idx, i = divrem(t - 1, N_splits) .+ 1
+        j = idx[j_idx]
+        if split_by_col
+            @inbounds view(y_all[j], :, i) .+= view(x, :, i) .* c_all[j]
+        else
+            r = _piece_range(length(x), N_splits, i)
+            @inbounds view(y_all[j], r) .+= view(x, r) .* c_all[j]
         end
     end
 
     return nothing
 end
 
-function _split_vector(x, N)
-    pieces = _partition_l(length(x), N)
-
-    ub = cumsum(pieces)
-    lb = ub - pieces
-    lb .+= 1
-
-    return map((l, u)->view(x, l:u), lb, ub)
-end
-
-function _partition_l(l, N)
+# Piece i of l elements cut into N contiguous pieces: the first
+# l - (cld(l, N) - 1)·N pieces hold cld(l, N) elements, the rest one fewer.
+function _piece_range(l, N, i)
     each = cld(l, N) - 1
-    res = fill(each, N)
-    excess = l - each*N
-    res[1:excess].+=1;
-    return res
+    excess = l - each * N
+    lb = (i - 1) * each + min(i - 1, excess) + 1
+    return lb:(lb+each-(i > excess))
 end
