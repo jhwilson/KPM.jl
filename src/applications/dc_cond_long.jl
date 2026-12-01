@@ -112,6 +112,7 @@ function dc_long(
     # generate all views
     ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:2)
     ψr_views = map(x -> view(ψr, :, :, x), 1:length(NC_all))
+    kernel_Tn_views = map(x -> view(kernel_Tn, :, x), 1:NC_max)
 
     # right start
     view(ψ0, :, 1:NR) .= psi_in
@@ -122,12 +123,12 @@ function dc_long(
     n = 1 # THIS IS g0, T0, etc.
     ψall_r_views[r2_i(n)] .= ψ0
     NC_idx_max = findlast(i -> i >= n, NC_all)
-    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn[:, n], NC_idx_max)
+    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn_views[n], NC_idx_max)
 
     n = 2
     mul!(ψall_r_views[r2_i(n)], H, ψall_r_views[r2_ip(n)])
     NC_idx_max = findlast(i -> i >= n, NC_all)
-    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn[:, n], NC_idx_max)
+    broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn_views[n], NC_idx_max)
 
     n_enum = 3:NC_max
     if verbose >= 1
@@ -139,7 +140,7 @@ function dc_long(
         # output is stored at r2_i(n) === r2_ipp(n)
 
         NC_idx_max = findlast(i -> i >= n, NC_all)
-        broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn[:, n], NC_idx_max)
+        broadcast_assign!(ψr, ψr_views, ψall_r_views[r2_i(n)], kernel_Tn_views[n], NC_idx_max)
     end
 
     ψr_views_1 = map(x -> view(ψr, :, 1:NR, x), 1:length(NC_all))

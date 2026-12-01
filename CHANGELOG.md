@@ -68,6 +68,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the 8-thread benchmark (`NR = 8`, `K = 2`) a step allocates 92 times instead
   of 249, almost all of it the cost of the two `Threads.@threads` calls
   (recurrence and accumulation). Results are bit-identical.
+- `dc_long` passes its kernel weights to the accumulation as column views
+  instead of copying a column of the weight table at every step.
 
 ### Removed
 
