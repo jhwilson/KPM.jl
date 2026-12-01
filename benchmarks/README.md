@@ -10,8 +10,9 @@ julia -t 8 --project=benchmarks benchmarks/core_bench.jl work
 intentional: Julia 1.10 does not support the `[sources]` project-table needed
 to express the local path declaratively. Results are printed as Markdown and
 saved to `benchmarks/results/<label>.json`; omit the label to use the current
-short git revision. Set `KPM_BENCH_FILTER` to a regular expression to time
-only the matching cases (fixtures are still built for all of them).
+short git revision. Set `KPM_BENCH_FILTER` to a regular expression to run
+only the matching cases; the fixtures of the other cases are not built.
+Case names must not contain spaces (`compare.sh` splits on them).
 
 Compare the working tree with a reference revision (default: `main`):
 
@@ -26,30 +27,40 @@ time ratio; comparing a revision with itself gives the noise floor.
 
 The comparison script creates a detached temporary worktree, seeds it with
 the current harness (so it can compare revisions that predate `benchmarks/`),
-benchmarks it and the current tree with `julia -t 8` in the chosen order,
-copies the reference result to `benchmarks/results/ref-<rev>.json`, and
-removes the temporary worktree. It then prints one Markdown row per case in
-the union of the two result files:
+benchmarks it and the current tree with `julia -t 8` in the chosen order, and
+copies the reference result to `benchmarks/results/ref-<rev>.json`. It then
+prints one Markdown row per case in the union of the two result files; the
+temporary worktree is removed when the script exits, whether or not it
+succeeded.
 
 | column | meaning |
 | --- | --- |
-| ref / work time (s) | BenchmarkTools minimum over the samples |
+| ref / work time (s) | BenchmarkTools minimum time over the samples |
 | ref/work | time ratio; above 1 means the working tree is faster |
-| ref / work memory (B) | bytes allocated by one call |
-| ref / work allocs | number of allocations in one call |
+| ref / work memory (B) | BenchmarkTools minimum bytes allocated over the samples |
+| ref / work allocs | BenchmarkTools minimum allocation count over the samples |
 
-Memory and allocation counts are deterministic for a given revision and Julia
-version, so any change in them is real; time ratios are not. The script exits
-nonzero, naming the case and side, if a case is missing from either file or
-recorded as `null` (a case that threw, for example on a reference that
-predates the function it calls).
+The three minima are taken independently, so they need not come from the
+same invocation. Allocation counts have been identical across repeated runs
+of the same revision; bytes have differed by about 1 MB between runs in a few
+cases, so treat small byte changes with care. Time ratios are noisy. The
+script exits nonzero, naming the case and side, if a case is missing from
+either file or recorded as `null` (a case whose preparation or timing threw,
+for example on a reference that predates a function it calls). It also exits
+nonzero if either result file cannot be read, has no `cases` block, or if
+neither has any case. It parses only the line layout that `core_bench.jl`
+writes, not arbitrary JSON.
 
-The suite measures only prebuilt, deterministic workloads. Probe vectors come
-from fixed `Xoshiro` seeds, and Hamiltonian construction and rescaling happen
-outside the timed regions. Each result JSON also records the Julia version,
+Probe vectors come from fixed `Xoshiro` seeds. Most cases time a prepared
+primitive: the Hamiltonian, current vertices, rescaling and probes are built
+before timing. Two cases are end-to-end driver calls whose internal setup is
+part of the measurement: `bdg_solve_onsite_*` (a radius estimate and
+rescaling every iteration) and `superfluid_stiffness_*` (normal-state
+operator, current vertices, rescaling and stability probes). Each result JSON
+also records the Julia version,
 `Threads.nthreads()`, `BLAS.get_num_threads()`, and for the `kpm_2d`,
 `kpm_3d` and `superfluid_stiffness` cases the `arr_size` and `right_block`
-used.
+used (omitted for a case recorded as `null`).
 
 | Case | What it measures |
 | --- | --- |
@@ -61,14 +72,15 @@ used.
 | `kpm_3d_NH4096_NC{16,32}_NR4_{default,arr_sizeNC}` | Three-vertex moments on a 64x64 lattice with random bond amplitudes, so the vertices `Jx`, `Jy`, `Jx-Jy` do not commute; `kpm_3d`'s default blocking and the left block widened to `NC`. |
 | `dc_long_NH65536_NC256_512_NR4` | `dc_long` at two truncation orders from one recurrence, `Ef = 0.1`. |
 | `bdg_site_moments_N1024_NC128_sites1024` | Local density and onsite anomalous moments for every site of a 32x32 onsite BdG problem (matrix-free operator, batches of 64 seeds). |
-| `bdg_solve_onsite_N256_NC256_iter4` | Exactly four SCF iterations of `bdg_solve!` on a 16x16 onsite BdG problem (unreachable tolerance); every sample starts from freshly built, identical fields. |
-| `superfluid_stiffness_N576_NC256_NR4` | Full `superfluid_stiffness` call on a 24x24 onsite BdG problem: rescaling, stability probes, two `kpm_2d` runs and the two-energy reconstruction. |
+| `bdg_solve_onsite_N256_NC256_iter4` | End-to-end: exactly four SCF iterations of `bdg_solve!` on a 16x16 onsite BdG problem (unreachable tolerance, iteration count checked once before timing); every sample starts from freshly built, identical fields. |
+| `superfluid_stiffness_N576_NC256_NR4` | End-to-end `superfluid_stiffness` call on a 24x24 onsite BdG problem: normal-state operator and current vertices, rescaling, stability probes, two `kpm_2d` runs and the two-energy reconstruction. |
 | `chebyshev_action_NH65536_NC1024_NR8_K2` | Two Jackson-damped Fermi-step polynomial actions sharing one recurrence, workspaces allocated by the call. |
-| `chebyshev_action_slots_NH65536_NC{512,1024}_NR8_K2` | The same action with caller-supplied recurrence slots at two orders; the memory and allocation difference between them is the per-step cost. |
+| `chebyshev_action_slots_NH65536_NC{512,1024}_NR8_K2` | The same action with caller-supplied recurrence slots at two orders. The difference between them is the growth of whole-call allocations with `NC`: the coefficient table and per-coefficient views built before the recurrence as well as the per-step work. |
 | `chebyshev_iter_single_NH262144_NR8` | One raw, preallocated Chebyshev recurrence step. |
 
 Each reported time is BenchmarkTools' minimum of at most three one-evaluation
-samples, with a 60-second sampling cap per case. Values are machine-specific:
+samples. Each case has a 60-second sampling budget, checked between samples,
+so a slow case can run past it; the warm-up evaluation is outside the budget. Values are machine-specific:
 use a consistent laptop setup to detect local regressions, and run the same
 suite on the cluster for a pull-request performance table. If a case exceeds
 five minutes on the target machine, halve `NC` or `NH` and update both this

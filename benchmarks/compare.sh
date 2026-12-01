@@ -45,7 +45,8 @@ mkdir -p "$ROOT/benchmarks/results"
 cp "$REF_TREE/benchmarks/results/$REF_LABEL.json" "$REF_JSON"
 
 # Print "name time memory allocs" for each case; a null case prints "null"
-# fields.  core_bench.jl writes one case per line inside the "cases" block.
+# fields.  This reads only the layout core_bench.jl writes: one case per line
+# inside a "cases" block indented by two spaces.  A missing file or block fails.
 cases_of() {
     awk '
         function field(s, key,    r) {
@@ -56,11 +57,17 @@ cases_of() {
             }
             return "null"
         }
-        /^  "cases": \{/ { inside = 1; next }
+        /^  "cases": \{/ { inside = 1; found = 1; next }
         inside && /^  \}/ { inside = 0; next }
         inside {
             split($0, parts, "\"")
             print parts[2], field($0, "time"), field($0, "memory"), field($0, "allocs")
+        }
+        END {
+            if (!found) {
+                print "no \"cases\" block in the layout core_bench.jl writes: " FILENAME > "/dev/stderr"
+                exit 1
+            }
         }
     ' "$1"
 }
@@ -75,6 +82,19 @@ header_of() {
     ' "$1"
 }
 
+if ! REF_CASES="$(cases_of "$REF_JSON")"; then
+    echo "FAIL cannot read cases from reference result $REF_JSON" >&2
+    exit 1
+fi
+if ! WORK_CASES="$(cases_of "$WORK_JSON")"; then
+    echo "FAIL cannot read cases from work result $WORK_JSON" >&2
+    exit 1
+fi
+if [[ -z "$REF_CASES$WORK_CASES" ]]; then
+    echo "FAIL no cases in either result file" >&2
+    exit 1
+fi
+
 echo "order: $ORDER"
 echo "reference ($REV): $(header_of "$REF_JSON")"
 echo "work: $(header_of "$WORK_JSON")"
@@ -85,11 +105,11 @@ echo "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
 # Join on the union of case names, in order of first appearance.
 STATUS=0
 {
-    cases_of "$REF_JSON" | sed 's/^/ref /'
-    cases_of "$WORK_JSON" | sed 's/^/work /'
+    if [[ -n "$REF_CASES" ]]; then printf '%s\n' "$REF_CASES" | sed 's/^/ref /'; fi
+    if [[ -n "$WORK_CASES" ]]; then printf '%s\n' "$WORK_CASES" | sed 's/^/work /'; fi
 } | awk '
     function finite(x) { return x ~ /^-?[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?$/ }
-    function seconds(x) { return finite(x) ? sprintf("%.6f", x) : x }
+    function seconds(x) { return finite(x) ? sprintf("%.6g", x) : x }
     {
         side = $1; name = $2
         if (!(name in seen)) { seen[name] = 1; order[++n] = name }
