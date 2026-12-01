@@ -125,6 +125,8 @@ its docstring for the physical conversion and Ω=0 regularization.
 
 ```@docs; canonical=false
 kubo_bastin_cond
+kubo_bastin_response
+KuboBastinResponse
 dc_long
 ```
 
@@ -184,6 +186,8 @@ fraction above 5% triggers a stochastic-noise/inconsistent-moments warning.
 ```@docs; canonical=false
 transport_distribution
 transport_integrals
+transport_response
+TransportResponse
 thermoelectric
 ThermoelectricResult
 seebeck_uVK
@@ -205,6 +209,8 @@ rho0 = KPM.dos0(m)                       # DOS at E = h.b
 
 m2  = KPM.cond_moments(h, Jx, Jy; NC=256, NR=8)
 σxy = KPM.kubo_bastin_cond(m2, Ef; area=A)   # e²/h; NH, a, b come from m2
+r2  = KPM.kubo_bastin_response(m2)           # reduce once, then sweep Ef or beta
+σxy_T = [KPM.kubo_bastin_cond(r2, E; area=A, beta=β) for E in Efs]
 dσE = KPM.d_dc_cond(m2, E_values)
 σxyω = KPM.optical_cond(m2, ω; area=A, Ef=Ef) # physical energies, e²/h
 
@@ -706,6 +712,11 @@ Below is a concise list of the main public APIs provided by the package.
     `transport_integrals(m, mu; beta, volume)`,
     `thermoelectric(m, mu; beta, volume)` → `ThermoelectricResult`,
     `seebeck_uVK`
+  - sweeps over Fermi energy, chemical potential or temperature: build
+    `kubo_bastin_response(m)` → `KuboBastinResponse` or `transport_response(m)`
+    → `TransportResponse` once and pass it in place of `m`: the O(NC²)
+    reduction of the moments is then done once, and each point costs
+    O(nodes · NC)
 
 - Moment / KPM core:
   - `kpm_1d`, `kpm_1d!`

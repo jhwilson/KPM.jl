@@ -77,6 +77,8 @@ used (omitted for a case recorded as `null`).
 | `chebyshev_action_NH65536_NC1024_NR8_K2` | Two Jackson-damped Fermi-step polynomial actions sharing one recurrence, workspaces allocated by the call. |
 | `chebyshev_action_slots_NH65536_NC{512,1024}_NR8_K2` | The same action with caller-supplied recurrence slots at two orders. The difference between them is the growth of whole-call allocations with `NC`: the coefficient table and per-coefficient views built before the recurrence as well as the per-step work. |
 | `chebyshev_iter_single_NH262144_NR8` | One raw, preallocated Chebyshev recurrence step. |
+| `kubo_bastin_cond_NC512_Ef64` | Kubo–Bastin reconstruction at 64 Fermi energies from a synthetic `NC=512` moment table, one raw-moment call per energy. |
+| `kubo_bastin_response_NC512_Ef64` | The same sweep through one `kubo_bastin_response` build; `null` on revisions without it. |
 
 Each reported time is BenchmarkTools' minimum of at most three one-evaluation
 samples. Each case has a 60-second sampling budget, checked between samples,

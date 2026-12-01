@@ -1135,6 +1135,22 @@ function kubo_bastin_cond(m::ConductivityMoments, Ef::Real; area::Real, kwargs..
 end
 
 """
+    kubo_bastin_response(m::ConductivityMoments; kernel=JacksonKernel, NC=nc(m))
+
+Build a [`KuboBastinResponse`](@ref) from typed moments, for repeated
+`kubo_bastin_cond(r, Ef; area, beta)` calls. The stored rescaling and
+Hilbert-space dimension cannot be overridden.
+"""
+function kubo_bastin_response(m::ConductivityMoments; kwargs...)
+    haskey(kwargs, :b) &&
+        throw(ArgumentError("b is stored in the moments object; do not pass it separately"))
+    haskey(kwargs, :NH) && throw(
+        ArgumentError("NH is stored in the moments object; do not pass it separately"),
+    )
+    return kubo_bastin_response(m.mu, m.a; b = m.b, NH = m.NH, kwargs...)
+end
+
+"""
     d_dc_cond(m::ConductivityMoments, E; kwargs...)
 
 Evaluate the differential DC conductivity at physical energies `E`. A vector
@@ -1243,6 +1259,22 @@ function transport_distribution(m::ConductivityMoments, E; volume::Real, kwargs.
         volume = volume,
         kwargs...,
     )
+end
+
+"""
+    transport_response(m::ConductivityMoments; kernel=JacksonKernel, NC=nc(m))
+
+Build a [`TransportResponse`](@ref) from typed moments, for repeated
+`transport_distribution`, `transport_integrals` and `thermoelectric` calls.
+The stored rescaling and Hilbert-space dimension cannot be overridden.
+"""
+function transport_response(m::ConductivityMoments; kwargs...)
+    haskey(kwargs, :b) &&
+        throw(ArgumentError("b is stored in the moments object; do not pass it separately"))
+    haskey(kwargs, :NH) && throw(
+        ArgumentError("NH is stored in the moments object; do not pass it separately"),
+    )
+    return transport_response(m.mu, m.a; b = m.b, NH = m.NH, kwargs...)
 end
 
 """
@@ -1393,23 +1425,22 @@ function thermoelectric(
         end
     end
 
+    _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
+    responses = [
+        _transport_response(m.mu, m.a, m.b, m.NH, kernel, NC, "thermoelectric") for
+        m in M
+    ]
     L0 = Matrix{Float64}(undef, size(M))
     L1 = Matrix{Float64}(undef, size(M))
     L2 = Matrix{Float64}(undef, size(M))
     neg_weight = 0.0
     for i in axes(M, 1), j in axes(M, 2)
-        m = M[i, j]
         integrals = transport_integrals(
-            m.mu,
-            m.a,
+            responses[i, j],
             mu_chem;
             beta = beta,
-            b = m.b,
-            NH = m.NH,
             volume = volume,
             g_J = g_J,
-            kernel = kernel,
-            NC = NC,
             quad_N = quad_N,
             edge_cutoff = edge_cutoff,
         )
@@ -1432,22 +1463,15 @@ function thermoelectric(
     if sigma_min === nothing
         max_sigma = 0.0
         for i in axes(M, 1)
-            m = M[i, i]
-            af = m.a
-            bf = m.b
-            w = af * (1 - Float64(edge_cutoff))
+            r = responses[i, i]
+            w = r.a * (1 - Float64(edge_cutoff))
             n_scan = max(257, 4 * NC + 1)
-            E_band = collect(range(bf - w, bf + w; length = n_scan))
+            E_band = collect(range(r.b - w, r.b + w; length = n_scan))
             sigma_band = transport_distribution(
-                m.mu,
-                m.a,
+                r,
                 E_band;
-                b = m.b,
-                NH = m.NH,
                 volume = volume,
                 g_J = g_J,
-                kernel = kernel,
-                NC = NC,
                 edge_cutoff = edge_cutoff,
             )
             max_sigma = max(max_sigma, maximum(abs, sigma_band))
