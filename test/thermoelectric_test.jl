@@ -919,7 +919,8 @@ end
         end
     end
     @test length(KPM.transport_response(mu2D, a; b = b, NH = N, NC = 20).q) == 39
-    @test KPM.transport_response(mu2D, a; b = b, NH = N, NC = 100).q == resp.q
+    @test (@test_logs (:warn, r"NC=100 exceeds") KPM.transport_response(mu2D, a; b = b,
+        NH = N, NC = 100)).q == resp.q
 
     m = KPM.ConductivityMoments(mu2D, a, b, N, 1)
     rm = KPM.transport_response(m)
@@ -981,4 +982,41 @@ end
     @test_throws ArgumentError KPM.TransportResponse([1.0], Inf, 0.0, 1)
     @test_throws ArgumentError KPM.TransportResponse([1.0], 1.0, Inf, 1)
     @test_throws ArgumentError KPM.TransportResponse([1.0], 1.0, 0.0, -1)
+end
+
+@testset "NC beyond the stored table is clamped with a warning; NC ≤ 0 throws" begin
+    fields(x) = Tuple(getfield(x, f) for f in fieldnames(typeof(x)))
+    m = KPM.ConductivityMoments(mu2D, a, b, N, 1)
+    z = KPM.ConductivityMoments(zero(mu2D), a, b, N, 1)
+    # 1/beta above the Jackson resolution pi*a/NC and a thermal window well
+    # inside the band: the NC warning is the only log
+    mu_chem, beta = b, 2.5
+    # explicit quad_N: its default follows the requested, not the clamped, NC
+    q = (; quad_N = 8NC)
+    calls = (
+        ("transport_response", kw -> fields(KPM.transport_response(mu2D, a; b, NH = N,
+            kw...))),
+        ("transport_response", kw -> fields(KPM.transport_response(m; kw...))),
+        ("transport_distribution", kw -> KPM.transport_distribution(mu2D, a, E_test;
+            b, NH = N, volume = vol, kw...)),
+        ("transport_distribution", kw -> KPM.transport_distribution(m, E_test;
+            volume = vol, kw...)),
+        ("transport_integrals", kw -> KPM.transport_integrals(mu2D, a, mu_chem; beta,
+            b, NH = N, volume = vol, q..., kw...)),
+        ("transport_integrals", kw -> KPM.transport_integrals(m, mu_chem; beta,
+            volume = vol, q..., kw...)),
+        ("thermoelectric", kw -> fields(KPM.thermoelectric(mu2D, a, mu_chem; beta, b,
+            NH = N, volume = vol, q..., kw...))),
+        ("thermoelectric", kw -> fields(KPM.thermoelectric(m, mu_chem; beta,
+            volume = vol, q..., kw...))),
+        ("thermoelectric", kw -> fields(KPM.thermoelectric([m z; z m], mu_chem; beta,
+            volume = vol, q..., kw...))),
+    )
+    for (name, f) in calls
+        clamped = @test_logs (:warn, Regex("$name: NC=$(NC + 5) exceeds")) f((;
+            NC = NC + 5))
+        @test isequal(clamped, f((;)))
+        @test_throws ArgumentError f((; NC = 0))
+        @test_throws ArgumentError f((; NC = -1))
+    end
 end

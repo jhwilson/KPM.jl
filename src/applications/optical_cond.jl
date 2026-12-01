@@ -31,6 +31,9 @@ The moments are kernel- and `hn`-improved on the host. At zero temperature
 `error <= quad_atol + quad_rtol*abs(I)` on the scalar contracted integrand and
 throws if `maxevals` is insufficient. A nonzero `quad_atol` is needed for a
 component that vanishes by cancellation.
+
+`NC` larger than the moment table is reduced to its smallest dimension with a
+warning; `NC ≤ 0` throws an `ArgumentError`.
 """
 function optical_cond1(
     mu1,
@@ -45,6 +48,7 @@ function optical_cond1(
 )
     iszero(omega_tilde) &&
         throw(ArgumentError("optical conductivity is singular at omega = 0"))
+    NC = _table_nc(NC, minimum(size(mu1)), "optical_cond1")
     _check_optical_inputs(mu1, NC)
     mu_tilde = maybe_to_host(muND_apply_kernel_and_h(view(mu1, 1:NC), Int(NC), kernel; dims = [1]))
     integral = if isinf(beta)
@@ -135,7 +139,8 @@ component and throws if `maxevals` is insufficient. Exact-zero components are
 returned as zero, while components that vanish by cancellation require a
 nonzero `quad_atol`. When `abs(omega_tilde) == 2`, the unregularized integral
 has a logarithmic endpoint singularity and therefore requires `lambda > 0`.
-Cost is `O(N_nodes*NC^2)`.
+Cost is `O(N_nodes*NC^2)`. `NC` larger than the moment table is reduced to
+its smallest dimension with a warning; `NC ≤ 0` throws an `ArgumentError`.
 """
 function optical_cond2(
     mu2,
@@ -180,6 +185,7 @@ function optical_cond2(
     isempty(mus) && return ComplexF64[]
     iszero(omega_tilde) &&
         throw(ArgumentError("optical conductivity is singular at omega = 0"))
+    NC = _table_nc(NC, minimum(minimum(size(mu)) for mu in mus), "optical_cond2")
     for mu in mus
         _check_optical_inputs(mu, NC, lambda; omega_tilde = omega_tilde)
     end
@@ -215,9 +221,13 @@ end
 The rescaled-energy integrand `sum_n mu1_tilde[n] Delta_n(x)` per unit `dx`,
 for `x` strictly inside `(-1,1)`. The Fermi weight is omitted, so this
 resolved function takes no `beta`; in a manual integral, `beta` is inverse
-rescaled energy.
+rescaled energy. `NC` larger than the moment table is reduced to its smallest
+dimension with a warning; `NC ≤ 0` throws an `ArgumentError`. The grid method
+`d_optical_cond1(mu1, NC; N_int=2NC, e_range=[-1, 1])` takes its default
+`N_int` from the requested `NC`.
 """
 function d_optical_cond1(mu1, NC::Integer, x::Real; kernel = JacksonKernel)
+    NC = _table_nc(NC, minimum(size(mu1)), "d_optical_cond1")
     _check_optical_inputs(mu1, NC)
     mu_tilde = maybe_to_host(muND_apply_kernel_and_h(view(mu1, 1:NC), Int(NC), kernel; dims = [1]))
     return ComplexF64(sum(mu_tilde .* _delta_coefficients_x(NC, x)))
@@ -230,6 +240,7 @@ function d_optical_cond1(
     N_int::Integer = 2NC,
     e_range = [-1.0, 1.0],
 )
+    NC = _table_nc(NC, minimum(size(mu1)), "d_optical_cond1")
     grid = collect(((0.5:N_int) ./ N_int) .* (e_range[2] - e_range[1]) .+ e_range[1])
     return grid, [d_optical_cond1(mu1, NC, x; kernel = kernel) for x in grid]
 end
@@ -248,7 +259,10 @@ the two textbook Kubo forms differ by exactly this relabeling.
 so this resolved function takes no `beta`; in a manual integral, `beta` is
 inverse rescaled energy. Unlike [`optical_cond2`](@ref), the resolved
 integrand is finite and accepted at `omega_tilde = 0` away from its Green
-singular points.
+singular points. `NC` larger than the moment table is reduced to its smallest
+dimension with a warning; `NC ≤ 0` throws an `ArgumentError`. The grid method
+`d_optical_cond2(mu2, NC, omega_tilde; N_int=2NC, e_range=[-1, 1])` takes its
+default `N_int` from the requested `NC`.
 """
 function d_optical_cond2(
     mu2,
@@ -258,6 +272,7 @@ function d_optical_cond2(
     lambda::Real = 0.0,
     kernel = JacksonKernel,
 )
+    NC = _table_nc(NC, minimum(size(mu2)), "d_optical_cond2")
     _check_optical_inputs(mu2, NC, lambda)
     mu_tilde = maybe_to_host(mu2D_apply_kernel_and_h(view(mu2, 1:NC, 1:NC), Int(NC), kernel))
     delta = _delta_coefficients_x(NC, x)
@@ -277,6 +292,7 @@ function d_optical_cond2(
     N_int::Integer = 2NC,
     e_range = [-1.0, 1.0],
 )
+    NC = _table_nc(NC, minimum(size(mu2)), "d_optical_cond2")
     grid = collect(((0.5:N_int) ./ N_int) .* (e_range[2] - e_range[1]) .+ e_range[1])
     values = [
         d_optical_cond2(mu2, NC, omega_tilde, x; lambda = lambda, kernel = kernel) for

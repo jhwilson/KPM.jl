@@ -24,8 +24,10 @@ rather than a uniform E grid); prefer it for absolute values.
 
   - `H_rescale_factor` is the normalization of H.
 
-  - `NC` : truncate to the first NC×NC moments (default: all); the kernel is
-    evaluated at order NC, so this equals passing `μ[1:NC, 1:NC]`.
+  - `NC` : truncate to the first NC×NC moments (default `0`: all); the kernel
+    is evaluated at order NC, so this equals passing `μ[1:NC, 1:NC]`. `NC`
+    larger than the table is reduced to the table size with a warning;
+    negative `NC` throws an `ArgumentError`.
 """
 function d_dc_cond end
 
@@ -37,6 +39,10 @@ Eq. 25 structure): Σ_{nm} μ̃nm Tn(0) Tm(0) / a. Proportional to the
 longitudinal Kubo–Greenwood conductivity at Ef = b, but **not** in physical
 units — the D/A, (1-x_F²) and e²/h factors are not included. For an
 absolutely normalized, ED-validated conductivity use [`kubo_bastin_cond`](@ref).
+
+`NC` (default: the table size) truncates to the first NC×NC moments; larger
+values are reduced to the table size with a warning, and `NC ≤ 0` throws an
+`ArgumentError`.
 """
 function dc_cond0 end
 
@@ -48,6 +54,10 @@ Bare Chebyshev Fermi-surface sum at Fermi energy `Ef` (physical units):
 longitudinal Kubo–Greenwood conductivity, but **not** in physical units —
 the D/A, (1-x_F²) and e²/h factors are not included. For an absolutely
 normalized, ED-validated conductivity use [`kubo_bastin_cond`](@ref).
+
+`NC` (default: the table size) truncates to the first NC×NC moments; larger
+values are reduced to the table size with a warning, and `NC ≤ 0` throws an
+`ArgumentError`.
 """
 function dc_cond_single end
 
@@ -180,12 +190,7 @@ function _kubo_bastin_response(
 )
     a > 0 || throw(ArgumentError("$caller: a must be positive."))
     NH > 0 || throw(ArgumentError("$caller: NH must be positive."))
-    NC_max = min(size(mu2D, 1), size(mu2D, 2))
-    if NC > NC_max
-        @warn "NC=$(NC) exceeds the number of moments; decreased to $(NC_max)."
-    end
-    NC = min(NC, NC_max)
-    NC > 0 || throw(ArgumentError("$caller: NC must be positive."))
+    NC = _table_nc(NC, min(size(mu2D, 1), size(mu2D, 2)), caller)
     μtilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
     return KuboBastinResponse(_kubo_bastin_coefficients(μtilde), a, b, NH)
 end
@@ -373,6 +378,9 @@ function d_dc_cond(
     b = Float64(b)
     E = convert(AbstractVector{Float64}, E)
 
+    NC >= 0 || throw(
+        ArgumentError("d_dc_cond: NC must be nonnegative (0 = use all moments); got $NC."),
+    )
     NC_max = min(size(μ, 1), size(μ, 2))
     if NC == 0
         NC = NC_max
@@ -415,6 +423,7 @@ function dc_cond0(
     kernel = JacksonKernel,
     NC::Int64 = size(mu, 1),
 )
+    NC = _table_nc(NC, min(size(mu, 1), size(mu, 2)), "dc_cond0")
     mu_tilde = mu2D_apply_kernel_and_h(mu[1:NC, 1:NC], NC, kernel)
     # Σ_{nm even} μ̃nm Tn(0) Tm(0): Tn(0) = +1 for n ≡ 0 (mod 4), -1 for n ≡ 2 (mod 4)
     oneone = sum(mu_tilde[1:4:NC, 1:4:NC]);
@@ -434,6 +443,7 @@ function dc_cond_single(
     kernel = JacksonKernel,
     NC::Int64 = size(mu, 1),
 )
+    NC = _table_nc(NC, min(size(mu, 1), size(mu, 2)), "dc_cond_single")
     Ef_tilde = (Ef - b) / H_rescale_factor
     mu_tilde = maybe_to_host(mu2D_apply_kernel_and_h(mu[1:NC, 1:NC], NC, kernel))
 

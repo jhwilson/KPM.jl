@@ -96,8 +96,7 @@ function _transport_response(
         throw(ArgumentError("$caller: a must be finite and positive."))
     isfinite(b) || throw(ArgumentError("$caller: b must be finite."))
     NH > 0 || throw(ArgumentError("$caller: NH must be positive."))
-    NC = min(NC, size(mu2D, 1), size(mu2D, 2))
-    NC > 0 || throw(ArgumentError("$caller: NC must be positive."))
+    NC = _table_nc(NC, min(size(mu2D, 1), size(mu2D, 2)), caller)
     mu_tilde = maybe_to_host(mu2D_apply_kernel_and_h(mu2D[1:NC, 1:NC], NC, kernel))
     return TransportResponse(_transport_coefficients(mu_tilde), a, b, NH)
 end
@@ -108,10 +107,10 @@ end
 Reduce the 2D moments `mu2D` (as for [`transport_distribution`](@ref)) to a
 [`TransportResponse`](@ref): one O(NC²) pass over the kernel- and
 hn-improved table, after which the transport distribution costs O(NC) per
-energy. Build it once for a sweep over energies, `mu_chem` or `beta`. `NC` is
-capped at the table size, and the response's default `quad_N` is 8 times the
-capped NC. `a` and `b` are stored as Float64. GPU moment matrices are
-transferred to the host.
+energy. Build it once for a sweep over energies, `mu_chem` or `beta`. `NC`
+larger than the table is reduced to the table size with a warning, and the
+response's default `quad_N` is 8 times that reduced NC. `a` and `b` are
+stored as Float64. GPU moment matrices are transferred to the host.
 """
 transport_response(
     mu2D,
@@ -210,6 +209,9 @@ The contraction is reduced once per call, in O(NC²), to a Chebyshev series of
 degree 2NC-2 that is evaluated at O(NC) per energy; to reuse that reduction
 across calls, build [`transport_response`](@ref) once and pass it instead of
 `(mu2D, a)`.
+
+`NC` larger than the table is reduced to the table size with a warning, and
+`NC ≤ 0` throws an `ArgumentError`.
 """
 function transport_distribution(
     mu2D,
@@ -284,6 +286,9 @@ values. Negative values are retained in all three integrals.
 Each node costs O(NC) after one O(NC²) reduction of the moments; pass a
 [`transport_response`](@ref) to reuse that reduction across `mu_chem` and
 `beta`.
+
+`NC` larger than the table is reduced to the table size with a warning, and
+`NC ≤ 0` throws an `ArgumentError`.
 """
 function transport_integrals(
     mu2D,
@@ -537,6 +542,9 @@ example, `sigma_min=0.0`) to override this floor.
 The moments are reduced once per call (see [`transport_response`](@ref)) and
 shared by the integrals and the band scan; pass a `TransportResponse` to reuse
 that reduction across `mu_chem` and `beta`.
+
+`NC` larger than the table is reduced to the table size with a warning, and
+`NC ≤ 0` throws an `ArgumentError`.
 """
 function thermoelectric(
     mu2D,

@@ -199,3 +199,28 @@ end
     @test KPM.d_dc_cond(μ[1:2, 1:4], 2.0, [0.3]) == ref
     @test (@test_logs (:warn,) KPM.d_dc_cond(μ[1:4, 1:2], 2.0, [0.3]; NC = 3)) == ref
 end
+
+@testset "NC beyond the stored table is clamped with a warning; NC ≤ 0 throws" begin
+    N = 10
+    mu = randn(Xoshiro(43), ComplexF64, N, N)
+    a, b = 1.5, 0.1
+    m = KPM.ConductivityMoments(mu, a, b, 4, 1)
+    calls = (
+        ("dc_cond0", kw -> KPM.dc_cond0(mu, a; kw...)),
+        ("dc_cond0", kw -> KPM.dc_cond0(m; kw...)),
+        ("dc_cond_single", kw -> KPM.dc_cond_single(mu, a, 0.3; b, kw...)),
+        ("dc_cond_single", kw -> KPM.dc_cond_single(m, 0.3; kw...)),
+    )
+    for (name, f) in calls
+        clamped = @test_logs (:warn, Regex("$name: NC=$(N + 3) exceeds")) f((; NC = N + 3))
+        @test clamped == f((;))
+        @test_throws ArgumentError f((; NC = 0))
+        @test_throws ArgumentError f((; NC = -1))
+    end
+
+    # d_dc_cond keeps its documented NC = 0 "all moments" sentinel
+    E = [-0.4, 0.3]
+    @test KPM.d_dc_cond(mu, a, E; b, NC = 0) == KPM.d_dc_cond(mu, a, E; b)
+    @test_throws ArgumentError KPM.d_dc_cond(mu, a, E; b, NC = -1)
+    @test_throws ArgumentError KPM.d_dc_cond(m, E; NC = -1)
+end

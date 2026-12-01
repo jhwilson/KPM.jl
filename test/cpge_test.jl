@@ -605,3 +605,19 @@ end
     @test_throws ArgumentError KPM.cpge(mu3, 5, 0.3, 0.2; delta = -0.1)
     @test_throws ErrorException KPM.cpge(mu3, 5, 0.3, 0.2; maxevals = 5)
 end
+
+@testset "NC beyond the stored table is clamped with a warning; NC ≤ 0 throws" begin
+    N = 4
+    mu3 = randn(Xoshiro(48), ComplexF64, N, N, N)
+    calls = (
+        ("cpge", NC -> KPM.cpge(mu3, NC, 0.3, 0.2; lambda = 0.05)),
+        ("d_cpge", NC -> KPM.d_cpge(mu3, NC, 0.3, 0.2, 0.1; lambda = 0.05)),
+        ("d_cpge", NC -> KPM.d_cpge(mu3, NC, 0.3, 0.2; lambda = 0.05, N_int = 6)),
+    )
+    for (name, f) in calls
+        clamped = @test_logs (:warn, Regex("$name: NC=$(N + 3) exceeds")) f(N + 3)
+        @test clamped == f(N)
+        @test_throws ArgumentError f(0)
+        @test_throws ArgumentError f(-1)
+    end
+end

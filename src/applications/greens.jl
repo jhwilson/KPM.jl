@@ -167,11 +167,19 @@ route: complex in general, real and ≥ 0 on the diagonal, where it reduces to
 zeroth moment ⟨u|v⟩. Both branches are reconstructed from the same moments —
 no extra Chebyshev recurrences.
 """
-function spectral_function(mu::AbstractVecOrMat, H_rescale_factor::Real, E; kwargs...)
+function spectral_function(
+    mu::AbstractVecOrMat,
+    H_rescale_factor::Real,
+    E;
+    NC::Int = 0,
+    kwargs...,
+)
     :branch in keys(kwargs) && throw(
         ArgumentError("spectral_function uses both branches; `branch` cannot be chosen"),
     )
-    GR = greens(mu, H_rescale_factor, E; kwargs..., branch = :retarded)
-    GA = greens(mu, H_rescale_factor, E; kwargs..., branch = :advanced)
+    GR = greens(mu, H_rescale_factor, E; kwargs..., NC = NC, branch = :retarded)
+    # already clamped by the first call: warn about an oversized NC once
+    NC = min(NC, size(mu, 1))
+    GA = greens(mu, H_rescale_factor, E; kwargs..., NC = NC, branch = :advanced)
     return (im / (2 * pi)) .* (GR .- GA)
 end

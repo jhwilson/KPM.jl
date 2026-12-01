@@ -172,6 +172,9 @@ if `maxevals` is insufficient; a nonzero `quad_atol` is needed for components
 that vanish by cancellation. Exact-zero components are returned as zero.
 Exclusion-annulus boundaries are additional finite-jump breakpoints. Cost is
 `O(N_nodes*NC^3)` with `O(NC^2)` node workspace.
+
+`NC` larger than the moment table is reduced to its smallest dimension with a
+warning; `NC ≤ 0` throws an `ArgumentError`.
 """
 function cpge(
     mu3,
@@ -187,6 +190,7 @@ function cpge(
     quad_atol::Real = 0.0,
     maxevals::Integer = 10^6,
 )
+    NC = _table_nc(NC, minimum(size(mu3)), "cpge")
     _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta)
     mu_tilde = _cpge_kernel_moments(mu3, NC, kernel)
     F! = _cpge_node_function(
@@ -226,7 +230,9 @@ This resolved function therefore takes no `beta`; in a manual integral,
 `beta` is inverse rescaled energy.
 
 The grid method without `x` returns `(energy_grid, values)` and accepts
-`N_int=2NC` and `e_range=[-1,1]`.
+`N_int=2NC` (from the requested `NC`) and `e_range=[-1,1]`. `NC` larger than
+the moment table is reduced to its smallest dimension with a warning;
+`NC ≤ 0` throws an `ArgumentError`.
 """
 function d_cpge(
     mu3,
@@ -238,6 +244,7 @@ function d_cpge(
     delta::Real = 0.0,
     kernel = JacksonKernel,
 )
+    NC = _table_nc(NC, minimum(size(mu3)), "d_cpge")
     _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta)
     -1 < x < 1 || throw(DomainError(x, "the resolved integrand requires -1 < x < 1"))
     mu_tilde = _cpge_kernel_moments(mu3, NC, kernel)
@@ -265,6 +272,7 @@ function d_cpge(
     N_int::Integer = 2NC,
     e_range = [-1.0, 1.0],
 )
+    NC = _table_nc(NC, minimum(size(mu3)), "d_cpge")
     _check_cpge_inputs(mu3, NC, omega1_tilde, omega2_tilde, lambda, delta)
     N_int > 0 || throw(ArgumentError("N_int must be positive"))
     length(e_range) == 2 || throw(ArgumentError("e_range must have two endpoints"))

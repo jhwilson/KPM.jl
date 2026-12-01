@@ -69,6 +69,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kubo_bastin_cond` throws an `ArgumentError` for `NC ≤ 0`, and the default
   `sigma_min` band scan of the scalar `thermoelectric` sizes its grid from `NC`
   after clamping to the moment table.
+- Reconstruction from a stored moment table treats `NC` the same way
+  everywhere: a value above the table size is reduced to it with one warning,
+  and `NC ≤ 0` throws an `ArgumentError`. `dc_cond0` and `dc_cond_single`
+  previously threw a `BoundsError` for an oversized `NC` and returned zero for
+  `NC ≤ 0`; `transport_response`, `transport_distribution`,
+  `transport_integrals` and `thermoelectric` clamped without a warning;
+  `optical_cond1`, `optical_cond2`, `d_optical_cond1`, `d_optical_cond2`,
+  `cpge` and `d_cpge` threw an `ArgumentError` for an oversized `NC`, and the
+  `d_optical_cond1`/`d_optical_cond2` grid methods returned empty arrays for
+  `NC ≤ 0` at the default `N_int`. `dos`, `dos0`, `d_dc_cond` and `greens` keep
+  `NC = 0` as "all moments" and now reject negative `NC` (`dos` and `dos0`
+  returned a meaningless result, `d_dc_cond` threw an `AssertionError`).
+  `spectral_function` warns once, not twice, for an oversized `NC`.
 
 ### Removed
 
