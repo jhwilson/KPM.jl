@@ -62,6 +62,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bdg_restore!` is all-or-nothing: a checkpoint that fails validation or
   conversion leaves the operator unchanged, and a non-finite saved μ throws.
   The restart warning reports a differing μ.
+- The static case of `two_energy_response` (`eta = 0`, used by
+  `superfluid_stiffness` with `eta = 0`) is now the exact `Np → ∞` limit of
+  the node sum, computed from the anti-diagonal sums of the moments and the
+  Chebyshev coefficients of the Fermi function, so it no longer depends on
+  `Np` or on where `Ef` falls between Gauss–Chebyshev nodes. The node sum
+  sampled the Fermi function on the nodes and erred by up to ~1e-2 relative
+  once `beta * a * pi / Np` exceeded a few; the new value agrees with an
+  independent quadrature to ~1e-14 relative to the moment scale. The former
+  sum also replaced the divided difference by the midpoint derivative for
+  node pairs closer than `1e-8 max(a, 1)` in energy, which for `a ≲ 1e-8`
+  was every pair; the exact divided difference is used now. `TwoEnergyNodes`
+  gains the field `P`, and its constructor takes it after `x`. The
+  `eta > 0` path is unchanged.
 
 ### Removed
 
