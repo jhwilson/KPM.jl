@@ -101,15 +101,7 @@ function two_energy_response(
             "two_energy_response: Gamma size $(size(nodes.Gamma)) does not match $Np nodes",
         ),
     )
-    eta >= 0 ||
-        throw(ArgumentError("two_energy_response: eta must be nonnegative (got $eta)"))
-    beta > 0 ||
-        throw(ArgumentError("two_energy_response: beta must be positive (got $beta)"))
-    volume > 0 ||
-        throw(ArgumentError("two_energy_response: volume must be positive (got $volume)"))
-    eta == 0 &&
-        !(omega == 0 && isfinite(beta)) &&
-        throw(ArgumentError("eta=0 requires omega=0 and finite beta"))
+    _check_two_energy_arguments(beta, eta, omega, volume)
 
     fermi = fermiFunctions(Float64(Ef), Float64(beta))
     sum_GF = _two_energy_sum(
@@ -123,6 +115,19 @@ function two_energy_response(
         Float64(omega),
     )
     return ComplexF64(g_J * nodes.NH / volume / Np^2 * sum_GF)
+end
+
+function _check_two_energy_arguments(beta, eta, omega, volume)
+    eta >= 0 ||
+        throw(ArgumentError("two_energy_response: eta must be nonnegative (got $eta)"))
+    beta > 0 ||
+        throw(ArgumentError("two_energy_response: beta must be positive (got $beta)"))
+    volume > 0 ||
+        throw(ArgumentError("two_energy_response: volume must be positive (got $volume)"))
+    eta == 0 &&
+        !(omega == 0 && isfinite(beta)) &&
+        throw(ArgumentError("eta=0 requires omega=0 and finite beta"))
+    return nothing
 end
 
 # `fermi` is either the finite-beta closure or the beta = Inf step; passing it
@@ -226,6 +231,8 @@ function two_energy_response(
     NC::Integer = size(mu2D, 1),
     Np::Integer = 2 * NC,
 )
+    # reject bad reconstruction arguments before the O(Np NC^2) contraction
+    _check_two_energy_arguments(beta, eta, omega, volume)
     nodes = two_energy_nodes(mu2D, a; b = b, NH = NH, kernel = kernel, NC = NC, Np = Np)
     return two_energy_response(
         nodes;
@@ -237,7 +244,6 @@ function two_energy_response(
         g_J = g_J,
     )
 end
-
 
 """
     nambu_current_q(h::SparseMatrixCSC, pos::AbstractMatrix{<:Real},
