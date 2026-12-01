@@ -321,7 +321,10 @@ Output: `mu`, a 3D `ComplexF64` array with implemented layout
     [`kpm_2d_blocking`](@ref) with the same rules and budget as `kpm_2d!`.
     The budget covers only that inner workspace; `kpm_3d!` also holds five
     `NH × NR` blocks of its own, and the `NC × NC × NC` output (`16 NC³`
-    bytes) is extra. Explicit integer sizes are used as given.
+    bytes) is extra. Explicit integer sizes are used as given. When
+    `arr_size ≥ NC` (the automatic choice whenever the budget allows), the
+    left states `T_m(H) psi_in_l` are computed once and reused for every
+    `p`; otherwise they are regenerated for each `p`.
 
   - `verbose`
     Print the blocking and progress when `≥ 1`.
@@ -993,9 +996,13 @@ function kpm_2d!(
     return _kpm_2d_blocked!(H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock)
 end
 
+# `left_ready`: ψall_l already holds T_0..T_{NC-1}(H) ψl from an earlier call
+# with the same H and ψl. Valid only for K_left ≥ NC (one left tile, no wrap).
 function _kpm_2d_blocked!(
     H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock,
+    left_ready = false,
 )
+    @assert !left_ready || K_left >= NC
     # do not enforce normalization
     @assert (size(psi_in_r) == (NH, NR)) "`psi_in_r` has size $(size(psi_in_r)) but expecting $(NH), $(NR)"
     @assert (size(psi_in_l) == (NH, NR)) "`psi_in_l` has size $(size(psi_in_l)) but expecting $(NH), $(NR)"
@@ -1019,12 +1026,14 @@ function _kpm_2d_blocked!(
     R = reshape(JTnHJψr, NH * NR, K_right)
 
     # left starter
-    ψall_l_views[1] .= ψ0l
-    if verbose >= 1
-        println("$(typeof(ψw)), $(typeof(H)), $(typeof(ψ0l))")
+    if !left_ready
+        ψall_l_views[1] .= ψ0l
+        if verbose >= 1
+            println("$(typeof(ψw)), $(typeof(H)), $(typeof(ψ0l))")
+        end
+        mul!(ψw, H, ψ0l)
+        ψall_l_views[2] .= ψw
     end
-    mul!(ψw, H, ψ0l)
-    ψall_l_views[2] .= ψw
 
     # right starter
     mul!(Jψ0r, Jα, ψ0r)
@@ -1037,7 +1046,7 @@ function _kpm_2d_blocked!(
             println("step $(rep)/$reps: $(m1) to $(m2)")
         end
         rep_size = m2 - m1 + 1
-        chebyshev_iter(H, ψall_l_views, rep_size)
+        left_ready || chebyshev_iter(H, ψall_l_views, rep_size)
 
         nmax = mn_sym ? m2 : NC
         for n1 = 1:K_right:nmax
@@ -1167,6 +1176,9 @@ function kpm_3d!(
 
     # ring of T_{p-1}(H) Jα ψr
     ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:3)
+    # The left states T_m(H) ψl do not depend on p: when all NC fit, they are
+    # built on the first p and reused.
+    reuse_left = K_left >= NC
     for p = 1:NC
         verbose >= 1 && println("p=$(p) out of $(NC)")
         if p == 1
@@ -1176,24 +1188,32 @@ function kpm_3d!(
         else
             chebyshev_iter_single(H, ψall_r, r_ipp(p), r_ip(p), r_i(p))
         end
-        kpm_2d!(
+        μ_p = view(μ, :, :, p)
+        fill!(μ_p, 0)
+        _kpm_2d_blocked!(
             H,
             Jγ,
             Jβ,
             NC,
             NR,
             NH,
-            view(μ, :, :, p),
+            μ_p,
             ψ0l, # psi_in_l
-            ψall_r_views[r_i(p)]; # psi_in_r
-            ψ0r = sub_ψ0r,
-            Jψ0r = sub_Jψ0r,
-            JTnHJψr = sub_JTnHJψr,
-            ψall_r = sub_ψall_r,
-            ψ0l = sub_ψ0l,
-            ψall_l = sub_ψall_l,
-            ψw = sub_ψw,
-            μblock = sub_μblock,
+            ψall_r_views[r_i(p)], # psi_in_r
+            K_left,
+            K_right,
+            false, # mn_sym
+            :NONE, # moment_parity
+            0, # verbose
+            sub_ψ0r,
+            sub_Jψ0r,
+            sub_JTnHJψr,
+            sub_ψall_r,
+            sub_ψ0l,
+            sub_ψall_l,
+            sub_ψw,
+            sub_μblock,
+            reuse_left && p > 1,
         )
     end
     return nothing
