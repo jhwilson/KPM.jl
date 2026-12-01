@@ -66,6 +66,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `transport_distribution`, `transport_integrals`, `thermoelectric`) now
   costs O(nodes · NC) per evaluation after one O(NC²) reduction of the
   moments, instead of O(nodes · NC²).
+- `kubo_bastin_cond` throws an `ArgumentError` for `NC ≤ 0`, and the default
+  `sigma_min` band scan of the scalar `thermoelectric` sizes its grid from `NC`
+  after clamping to the moment table.
 
 ### Removed
 

@@ -810,9 +810,10 @@ end
 
 # transport_distribution before the node-response reduction: per-node GEMM
 # contraction of the prepared table (verbatim), same masking and prefactor.
-function _kg_old_distribution(mu, a, E; b, NH, volume, g_J = 1.0, edge_cutoff = 1e-3)
-    NC = size(mu, 1)
-    mu_tilde = KPM.mu2D_apply_kernel_and_h(mu, NC, KPM.JacksonKernel)
+function _kg_old_distribution(mu, a, E; b, NH, volume, g_J = 1.0, edge_cutoff = 1e-3,
+    kernel = KPM.JacksonKernel, NC = min(size(mu)...))
+    mu_tilde =
+        KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu[1:NC, 1:NC], NC, kernel))
     x = Float64.((E .- b) ./ a)
     sigma = zeros(Float64, length(x))
     inside = findall(abs.(x) .< 1 - edge_cutoff)
@@ -833,33 +834,66 @@ function _kg_old_distribution(mu, a, E; b, NH, volume, g_J = 1.0, edge_cutoff = 
 end
 
 @testset "node response: Kubo–Greenwood series vs the GEMM contraction" begin
-    # per-energy tolerance 1e-13 S on the contraction, S = NC Σ|μ̃|
-    function paired(mu, a, b, NH, E)
-        kw = (; b = b, NH = NH, volume = vol, g_J = gJ)
+    # per-energy tolerance 1e-15 S on the contraction, S = NC Σ|μ̃|
+    function paired(mu, a, b, NH, E; kernel = KPM.JacksonKernel, NC = min(size(mu)...))
+        kw = (; b = b, NH = NH, volume = vol, g_J = gJ, kernel = kernel, NC = NC)
         new = KPM.transport_distribution(mu, a, E; kw...)
         old, μt = _kg_old_distribution(mu, a, E; kw...)
-        S = size(mu, 1) * sum(abs, μt)
+        S = NC * sum(abs, μt)
         x = (E .- b) ./ a
         pref = @. 2 * gJ * NH / (vol * a^2 * (1 - x^2))
-        Δ = abs.(new - old)
-        big = abs.(old) .> 1e-3 * maximum(abs, old)
-        return maximum(Δ ./ (S .* pref)), maximum(Δ[big] ./ abs.(old[big]))
+        return maximum(abs.(new - old) ./ (S .* pref))
     end
     E = b .+ a .* range(-0.995, 0.995; length = 301)
     worst = 0.0
     for NC_p in (256, 1024)
-        ratio, _ = paired(randn(Xoshiro(NC_p), ComplexF64, NC_p, NC_p), a, b, N, E)
-        @test ratio <= 1e-13
+        ratio = paired(randn(Xoshiro(NC_p), ComplexF64, NC_p, NC_p), a, b, N, E)
+        @test ratio <= 1e-15
         worst = max(worst, ratio)
     end
     @info "Kubo–Greenwood dense random" max_ratio_S = worst
-    ratio, rel = paired(exact_mu2D(H, J, a, b, 256), a, b, N, E)
-    @test ratio <= 1e-13
-    # relative difference only where |σ| > 1e-3 max|σ|
-    @info "Kubo–Greenwood exact moments NC=256" max_ratio_S = ratio max_rel = rel
-    ratio, _ = paired(ComplexF32.(randn(Xoshiro(2), ComplexF64, 48, 48)), a, b, N, E)
-    @test ratio <= 1e-13
+    worst = 0.0
+    mu_rect = randn(Xoshiro(11), ComplexF64, 300, 256)
+    kv = [KPM.JacksonKernel, KPM.LorentzKernels(3.0)]
+    for (kernel, NC_p) in ((kv, 256), (KPM.JacksonKernel, 200), (kv, 200))
+        ratio = paired(mu_rect, a, b, N, E; kernel = kernel, NC = NC_p)
+        @test ratio <= 1e-15
+        worst = max(worst, ratio)
+    end
+    @info "Kubo–Greenwood per-axis kernels, truncated rectangular table" max_ratio_S =
+        worst
+    ratio = paired(exact_mu2D(H, J, a, b, 256), a, b, N, E)
+    @test ratio <= 1e-15
+    @info "Kubo–Greenwood exact moments NC=256" max_ratio_S = ratio
+    ratio = paired(ComplexF32.(randn(Xoshiro(2), ComplexF64, 48, 48)), a, b, N, E)
+    @test ratio <= 1e-15
     @info "Kubo–Greenwood ComplexF32 moments" max_ratio_S = ratio
+end
+
+@testset "node response: Kubo–Greenwood value vs a BigFloat double sum" begin
+    # exact moments at NC = 256; reference: Re Σ_nm μ̃[n,m] T_n(x) T_m(x) on the
+    # same Float64 table in 256-bit arithmetic, at interior energies where Σ is
+    # not small (|Σ| > 1e-2 max over the grid)
+    NC_b = 256
+    mu_b = exact_mu2D(H, J, a, b, NC_b)
+    μt = Complex{BigFloat}.(KPM.maybe_to_host(KPM.mu2D_apply_kernel_and_h(mu_b, NC_b,
+        KPM.JacksonKernel)))
+    Eg = collect(b .+ a .* range(-0.8, 0.8; length = 161))
+    ref = setprecision(BigFloat, 256) do
+        map(Eg) do E
+            x = (big(E) - b) / a
+            C = cos.((0:(NC_b-1)) .* acos(x))
+            t = real(transpose(C) * μt * C)
+            Float64(-(2 * gJ * N) * t / (vol * a^2 * (1 - x^2)))
+        end
+    end
+    sel = abs.(ref) .> 1e-2 * maximum(abs, ref)
+    @test count(sel) >= 5
+    new = KPM.transport_distribution(mu_b, a, Eg[sel]; b = b, NH = N, volume = vol,
+        g_J = gJ)
+    @test all(isapprox.(new, ref[sel]; rtol = 1e-9))
+    @info "Kubo–Greenwood vs BigFloat" n_energies = count(sel) max_rel =
+        maximum(abs.(new - ref[sel]) ./ abs.(ref[sel]))
 end
 
 @testset "node response: TransportResponse reuse and typed construction" begin
@@ -912,4 +946,39 @@ end
         s1_old, _ = _kg_old_distribution(mu1, a, E_test; b = b, NH = N, volume = vol)
         @test s1 ≈ s1_old rtol = 1e-12
     end
+end
+
+@testset "node response: argument checks precede the reduction; type invariants" begin
+    calls = Ref(0)
+    counting(n, N) = (calls[] += 1; 1.0)
+    mu = ones(ComplexF64, 3, 3)
+    base = (; NH = 1, NC = 5, kernel = counting)
+    for bad in ((; volume = -1.0), (; volume = 1.0, g_J = 0.0),
+        (; volume = 1.0, edge_cutoff = 1.0))
+        @test_throws ArgumentError KPM.transport_distribution(mu, 1.0, [0.1]; base...,
+            bad...)
+    end
+    @test_throws ArgumentError KPM.transport_distribution(mu, 1.0, [Inf]; base...,
+        volume = 1.0)
+    for bad in ((; beta = 1.0, volume = -1.0), (; beta = 0.0, volume = 1.0),
+        (; beta = 1.0, volume = 1.0, quad_N = 0))
+        @test_throws ArgumentError KPM.transport_integrals(mu, 1.0, 0.1; base...,
+            bad...)
+        @test_throws ArgumentError KPM.thermoelectric(mu, 1.0, 0.1; base..., bad...)
+    end
+    @test_throws ArgumentError KPM.thermoelectric(mu, 1.0, NaN; base..., beta = 1.0,
+        volume = 1.0)
+    m = KPM.ConductivityMoments(mu, 1.0, 0.0, 1, 1)
+    M = [m m; m m]
+    @test_throws ArgumentError KPM.thermoelectric(M, 0.1; beta = 1.0, volume = -1.0,
+        kernel = counting)
+    @test calls[] == 0
+
+    @test KPM.TransportResponse([1.0], 1.0, 0.0, 1) isa KPM.TransportResponse
+    @test_throws ArgumentError KPM.TransportResponse(Float64[], 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.TransportResponse([1.0, 1.0], 1.0, 0.0, 1)
+    @test_throws ArgumentError KPM.TransportResponse([1.0], 0.0, 0.0, 1)
+    @test_throws ArgumentError KPM.TransportResponse([1.0], Inf, 0.0, 1)
+    @test_throws ArgumentError KPM.TransportResponse([1.0], 1.0, Inf, 1)
+    @test_throws ArgumentError KPM.TransportResponse([1.0], 1.0, 0.0, -1)
 end

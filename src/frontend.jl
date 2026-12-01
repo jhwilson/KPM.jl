@@ -1410,6 +1410,7 @@ function thermoelectric(
         end
     end
 
+    _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
     responses = [
         _transport_response(m.mu, m.a, m.b, m.NH, kernel, NC, "thermoelectric") for
         m in M

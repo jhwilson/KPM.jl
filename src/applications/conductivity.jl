@@ -138,15 +138,30 @@ energies and temperatures at O(nodes · NC) each. Build it with
 
 Fields: `g`, the 2NC complex Fourier coefficients with
 `Re Σ_nm Γnm(x) μ̃nm = Re Σ_k g[k+1] e^{ikθ}` (x = cos θ, k = 0, …, 2NC-1, μ̃
-the kernel- and hn-improved moments); `a`, `b`, the rescaling of H; `NH`, the
-Hilbert-space dimension D. The coefficients are tied to one `NC` and one
-kernel; store the moments, not the response.
+the kernel- and hn-improved moments); `a`, `b`, the rescaling of H (stored as
+Float64); `NH`, the Hilbert-space dimension D. Treat `g` as read-only. The
+coefficients are tied to one `NC` and one kernel; store the moments, not the
+response. The default `quad_N` of `kubo_bastin_cond(r, Ef; …)` is 8 times the
+response's own NC, i.e. after any clamping to the table size; to reproduce a
+raw call whose `NC` was clamped, pass that call's `quad_N`.
 """
 struct KuboBastinResponse
     g::Vector{ComplexF64}
     a::Float64
     b::Float64
     NH::Int
+    function KuboBastinResponse(g, a, b, NH)
+        iseven(length(g)) && length(g) >= 2 || throw(
+            ArgumentError(
+                "KuboBastinResponse: g must have even length ≥ 2 (got $(length(g))).",
+            ),
+        )
+        isfinite(a) && a > 0 ||
+            throw(ArgumentError("KuboBastinResponse: a must be finite and positive."))
+        isfinite(b) || throw(ArgumentError("KuboBastinResponse: b must be finite."))
+        NH > 0 || throw(ArgumentError("KuboBastinResponse: NH must be positive."))
+        return new(g, a, b, NH)
+    end
 end
 
 nc(r::KuboBastinResponse) = length(r.g) ÷ 2
@@ -175,6 +190,15 @@ function _kubo_bastin_response(
     return KuboBastinResponse(_kubo_bastin_coefficients(μtilde), a, b, NH)
 end
 
+function _check_kubo_bastin_eval(area, quad_N, beta, edge_cutoff)
+    area > 0 || throw(ArgumentError("kubo_bastin_cond: area must be positive."))
+    quad_N > 0 || throw(ArgumentError("kubo_bastin_cond: quad_N must be positive."))
+    beta >= 0 || throw(ArgumentError("kubo_bastin_cond: beta must be nonnegative."))
+    0 <= edge_cutoff < 1 ||
+        throw(ArgumentError("kubo_bastin_cond: edge_cutoff must be in [0, 1)."))
+    return nothing
+end
+
 """
     kubo_bastin_response(mu2D, a; b=0.0, NH, kernel=JacksonKernel, NC=size(mu2D, 1))
 
@@ -182,8 +206,9 @@ Reduce the 2D moments `mu2D` (as for [`kubo_bastin_cond`](@ref)) to a
 [`KuboBastinResponse`](@ref): one O(NC²) pass over the kernel- and
 hn-improved table, after which `kubo_bastin_cond(r, Ef; area, beta)` costs
 O(nodes · NC) per call. Build it once for a sweep over `Ef` or `beta`. `NC`
-larger than the table is reduced to the table size with a warning. GPU moment
-matrices are transferred to the host.
+larger than the table is reduced to the table size with a warning; the
+response's default `quad_N` is 8 times that reduced NC. `a` and `b` are stored
+as Float64. GPU moment matrices are transferred to the host.
 """
 kubo_bastin_response(
     mu2D,
@@ -247,10 +272,14 @@ at x = ±1 and the result is not meaningful.
 The Γ contraction is reduced once, in O(NC²), to the 2NC Fourier coefficients
 of that trigonometric polynomial (sums along the diagonals and anti-diagonals
 of μ̃), and each call evaluates the series at the nodes at O(nodes · NC). The
-raw-moment method repeats that reduction on every call; for a sweep over `Ef`
-or `beta`, build [`kubo_bastin_response`](@ref) once and call the second
-method, which takes `a`, `b`, `NH` and the kernel from the response. GPU
-moment matrices are transferred to the host for this reconstruction.
+series reproduces the direct node contraction to rounding, about 1e-12
+relative on the returned conductivity in the cases tested (rounding of the
+coefficients acts coherently across nodes). The raw-moment method repeats
+that reduction on every call; for a sweep over `Ef` or `beta`, build
+[`kubo_bastin_response`](@ref) once and call the second method, which takes
+`a`, `b`, `NH` and the kernel from the response; its default `quad_N` is 8
+times the response's NC after clamping. GPU moment matrices are transferred to
+the host for this reconstruction.
 
 Arguments: `a`, `b` — rescaling of H; `Ef` — Fermi energy (physical units);
 `NH` — Hilbert-space dimension D; `area` — sample area A, in the same length
@@ -280,6 +309,7 @@ function kubo_bastin_cond(
     quad_N::Int64 = 8*NC,
     edge_cutoff::Real = 1e-3,
 )
+    _check_kubo_bastin_eval(area, quad_N, beta, edge_cutoff)
     r = _kubo_bastin_response(mu2D, a, b, NH, kernel, NC, "kubo_bastin_cond")
     return kubo_bastin_cond(
         r,
@@ -299,11 +329,7 @@ function kubo_bastin_cond(
     quad_N::Int64 = 8 * nc(r),
     edge_cutoff::Real = 1e-3,
 )
-    area > 0 || throw(ArgumentError("kubo_bastin_cond: area must be positive."))
-    quad_N > 0 || throw(ArgumentError("kubo_bastin_cond: quad_N must be positive."))
-    beta >= 0 || throw(ArgumentError("kubo_bastin_cond: beta must be nonnegative."))
-    0 <= edge_cutoff < 1 ||
-        throw(ArgumentError("kubo_bastin_cond: edge_cutoff must be in [0, 1)."))
+    _check_kubo_bastin_eval(area, quad_N, beta, edge_cutoff)
     a = r.a
 
     # in θ = acos x the measure dx/(1-x²)² is dθ/sin³θ; the weights carry f.

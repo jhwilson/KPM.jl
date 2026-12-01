@@ -51,15 +51,31 @@ potentials and temperatures at O(nodes · NC) each. Build it with
 
 Fields: `q`, the 2NC-1 real Chebyshev coefficients with
 `Re Σ_nm μ̃[n,m] T_n(x) T_m(x) = Σ_k q[k+1] T_k(x)` (k = 0, …, 2NC-2, μ̃ the
-kernel- and hn-improved moments); `a`, `b`, the rescaling of H; `NH`, the
-Hilbert-space dimension D. The coefficients are tied to one `NC` and one
-kernel; store the moments, not the response.
+kernel- and hn-improved moments); `a`, `b`, the rescaling of H (stored as
+Float64); `NH`, the Hilbert-space dimension D. Treat `q` as read-only. The
+coefficients are tied to one `NC` and one kernel; store the moments, not the
+response. The default `quad_N` of `transport_integrals(r, …)` and
+`thermoelectric(r, …)` is 8 times the response's own NC, i.e. after any
+clamping to the table size; to reproduce a raw call whose `NC` was clamped,
+pass that call's `quad_N`.
 """
 struct TransportResponse
     q::Vector{Float64}
     a::Float64
     b::Float64
     NH::Int
+    function TransportResponse(q, a, b, NH)
+        isodd(length(q)) || throw(
+            ArgumentError(
+                "TransportResponse: q must have odd length ≥ 1 (got $(length(q))).",
+            ),
+        )
+        isfinite(a) && a > 0 ||
+            throw(ArgumentError("TransportResponse: a must be finite and positive."))
+        isfinite(b) || throw(ArgumentError("TransportResponse: b must be finite."))
+        NH > 0 || throw(ArgumentError("TransportResponse: NH must be positive."))
+        return new(q, a, b, NH)
+    end
 end
 
 nc(r::TransportResponse) = (length(r.q) + 1) ÷ 2
@@ -93,7 +109,9 @@ Reduce the 2D moments `mu2D` (as for [`transport_distribution`](@ref)) to a
 [`TransportResponse`](@ref): one O(NC²) pass over the kernel- and
 hn-improved table, after which the transport distribution costs O(NC) per
 energy. Build it once for a sweep over energies, `mu_chem` or `beta`. `NC` is
-capped at the table size. GPU moment matrices are transferred to the host.
+capped at the table size, and the response's default `quad_N` is 8 times the
+capped NC. `a` and `b` are stored as Float64. GPU moment matrices are
+transferred to the host.
 """
 transport_response(
     mu2D,
@@ -103,6 +121,46 @@ transport_response(
     kernel = JacksonKernel,
     NC::Int64 = size(mu2D, 1),
 ) = _transport_response(mu2D, a, b, NH, kernel, NC, "transport_response")
+
+function _check_transport_distribution(volume, g_J, E, edge_cutoff)
+    isfinite(volume) && volume > 0 ||
+        throw(ArgumentError("transport_distribution: volume must be finite and positive."))
+    isfinite(g_J) && g_J > 0 ||
+        throw(ArgumentError("transport_distribution: g_J must be finite and positive."))
+    all(isfinite, E) ||
+        throw(ArgumentError("transport_distribution: all energies E must be finite."))
+    0 <= edge_cutoff < 1 ||
+        throw(ArgumentError("transport_distribution: edge_cutoff must be in [0, 1)."))
+    return nothing
+end
+
+function _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
+    isfinite(volume) && volume > 0 ||
+        throw(ArgumentError("transport_integrals: volume must be finite and positive."))
+    isfinite(g_J) && g_J > 0 ||
+        throw(ArgumentError("transport_integrals: g_J must be finite and positive."))
+    quad_N > 0 || throw(ArgumentError("transport_integrals: quad_N must be positive."))
+    0 <= edge_cutoff < 1 ||
+        throw(ArgumentError("transport_integrals: edge_cutoff must be in [0, 1)."))
+    isfinite(beta) && beta > 0 || throw(
+        ArgumentError(
+            "transport_integrals: beta must be finite and positive; T=0 is not supported by the CTKG window.",
+        ),
+    )
+    isfinite(mu_chem) ||
+        throw(ArgumentError("transport_integrals: mu_chem must be finite."))
+    return nothing
+end
+
+function _check_thermoelectric(mu_chem, beta)
+    isfinite(mu_chem) || throw(ArgumentError("thermoelectric: mu_chem must be finite."))
+    isfinite(beta) && beta > 0 || throw(
+        ArgumentError(
+            "thermoelectric: beta must be finite and positive; T=0 is not supported by the CTKG window.",
+        ),
+    )
+    return nothing
+end
 
 function _transport_from_response(
     r::TransportResponse,
@@ -165,6 +223,7 @@ function transport_distribution(
     NC::Int64 = size(mu2D, 1),
     edge_cutoff::Real = 1e-3,
 )
+    _check_transport_distribution(volume, g_J, E, edge_cutoff)
     r = _transport_response(mu2D, a, b, NH, kernel, NC, "transport_distribution")
     return transport_distribution(
         r,
@@ -182,14 +241,7 @@ function transport_distribution(
     g_J::Real = 1.0,
     edge_cutoff::Real = 1e-3,
 )
-    isfinite(volume) && volume > 0 ||
-        throw(ArgumentError("transport_distribution: volume must be finite and positive."))
-    isfinite(g_J) && g_J > 0 ||
-        throw(ArgumentError("transport_distribution: g_J must be finite and positive."))
-    all(isfinite, E) ||
-        throw(ArgumentError("transport_distribution: all energies E must be finite."))
-    0 <= edge_cutoff < 1 ||
-        throw(ArgumentError("transport_distribution: edge_cutoff must be in [0, 1)."))
+    _check_transport_distribution(volume, g_J, E, edge_cutoff)
     x = Float64.((E .- r.b) ./ r.a)
     return _transport_from_response(
         r,
@@ -247,6 +299,7 @@ function transport_integrals(
     quad_N::Int64 = 8*NC,
     edge_cutoff::Real = 1e-3,
 )
+    _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
     r = _transport_response(mu2D, a, b, NH, kernel, NC, "transport_integrals")
     return transport_integrals(
         r,
@@ -268,21 +321,7 @@ function transport_integrals(
     quad_N::Int64 = 8 * nc(r),
     edge_cutoff::Real = 1e-3,
 )
-    isfinite(volume) && volume > 0 ||
-        throw(ArgumentError("transport_integrals: volume must be finite and positive."))
-    isfinite(g_J) && g_J > 0 ||
-        throw(ArgumentError("transport_integrals: g_J must be finite and positive."))
-    quad_N > 0 || throw(ArgumentError("transport_integrals: quad_N must be positive."))
-    0 <= edge_cutoff < 1 ||
-        throw(ArgumentError("transport_integrals: edge_cutoff must be in [0, 1)."))
-    isfinite(beta) && beta > 0 || throw(
-        ArgumentError(
-            "transport_integrals: beta must be finite and positive; T=0 is not supported by the CTKG window.",
-        ),
-    )
-    isfinite(mu_chem) ||
-        throw(ArgumentError("transport_integrals: mu_chem must be finite."))
-
+    _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
     NC = nc(r)
     af = r.a
     bf = r.b
@@ -514,6 +553,8 @@ function thermoelectric(
     edge_cutoff::Real = 1e-3,
     sigma_min::Union{Nothing,Real} = nothing,
 )
+    _check_thermoelectric(mu_chem, beta)
+    _check_transport_integrals(volume, g_J, quad_N, edge_cutoff, beta, mu_chem)
     r = _transport_response(mu2D, a, b, NH, kernel, NC, "thermoelectric")
     return thermoelectric(
         r,
@@ -537,12 +578,7 @@ function thermoelectric(
     edge_cutoff::Real = 1e-3,
     sigma_min::Union{Nothing,Real} = nothing,
 )
-    isfinite(mu_chem) || throw(ArgumentError("thermoelectric: mu_chem must be finite."))
-    isfinite(beta) && beta > 0 || throw(
-        ArgumentError(
-            "thermoelectric: beta must be finite and positive; T=0 is not supported by the CTKG window.",
-        ),
-    )
+    _check_thermoelectric(mu_chem, beta)
     integrals = transport_integrals(
         r,
         mu_chem;
