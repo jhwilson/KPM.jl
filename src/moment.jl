@@ -306,23 +306,25 @@ Output: `mu`, a 3D `ComplexF64` array with implemented layout
   - `NH`
     Integer. Dimension of H, Jα, Jβ and Jγ
 
+  - `mu`
+    Output, at least `NC × NC × NC`. The slices `mu[:, :, 1:NC]` are
+    overwritten, not accumulated into.
+
+  - `psi_in_l`, `psi_in_r`
+    Left and right probe blocks, size `(NH, NR)`. Not modified and not
+    normalized.
+
 **KWARGS**
 
-  - `psi_in_l`
+  - `arr_size`, `right_block`, `workspace_bytes`
+    Blocking of the inner [`kpm_2d!`](@ref) computation, chosen by
+    [`kpm_2d_blocking`](@ref) with the same rules and budget as `kpm_2d!`.
+    The budget covers only that inner workspace; `kpm_3d!` also holds five
+    `NH × NR` blocks of its own, and the `NC × NC × NC` output (`16 NC³`
+    bytes) is extra. Explicit integer sizes are used as given.
 
-Passes value to ψ0l. The array is not updated. Size must be (NH, NR).
-
-  - `psi_in_r`
-
-Passes value to ψ0r. The array is not updated. Size must be (NH, NR).
-
-  - `psi_in`
-
-Cannot be used together with psi_in_l and psi_in_r. Sets psi_in_l=psi_in_r=psi_in if set.
-
-  - `kwargs`
-
-other kwargs in `kpm_3d!`.
+  - `verbose`
+    Print the blocking and progress when `≥ 1`.
 """
 function kpm_3d! end
 
@@ -338,8 +340,8 @@ order `(Jalpha, Jbeta, Jgamma)`. For the paper tensor
 `Gamma[n,m,p] = mu[m,n,p]`.
 
 `psi_in` supplies identical left and right probes. Alternatively,
-`psi_in_l` and `psi_in_r` may be supplied separately. `arr_size` and
-`right_block` control the blocked recurrence workspaces; see [`kpm_3d!`](@ref).
+`psi_in_l` and `psi_in_r` may be supplied separately. `arr_size`,
+`right_block` and `workspace_bytes` set the blocking as in [`kpm_3d!`](@ref).
 """
 function kpm_3d end
 
@@ -1121,94 +1123,59 @@ function kpm_3d!(
     μ,
     psi_in_l,
     psi_in_r;
-    arr_size::Int64 = 3,
-    right_block::Int64 = min(NC, 16),
+    arr_size = :auto,
+    right_block = :auto,
+    workspace_bytes = :auto,
     verbose = 0,
     # workspace kwargs
     ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
-    JTn1HJψr = maybe_on_device_zeros(dt_cplx, NH, NR),
     ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3),
     ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR),
-    # workspace for sub problem (kpm_2d)
-    sub_ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
-    sub_Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
-    sub_JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, right_block),
-    sub_ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3),
-    sub_ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR),
-    sub_ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, arr_size),
-    sub_ψw = maybe_on_device_zeros(dt_cplx, NH, NR),
-    sub_μblock = maybe_on_device_zeros(dt_cplx, right_block, arr_size),
 )
-    #println("Developing")
-
     # do not enforce normalization
     @assert (size(psi_in_r) == (NH, NR)) "`psi_in_r` has size $(size(psi_in_r)) but expecting $(NH), $(NR)"
     @assert (size(psi_in_l) == (NH, NR)) "`psi_in_l` has size $(size(psi_in_l)) but expecting $(NH), $(NR)"
+    blocking = kpm_2d_blocking(
+        NH,
+        NR,
+        NC;
+        workspace_bytes = workspace_bytes,
+        arr_size = arr_size,
+        right_block = right_block,
+    )
+    K_left = blocking.arr_size
+    K_right = blocking.right_block
+    verbose >= 1 && println(
+        "kpm_3d blocking: arr_size=$K_left, right_block=$K_right, inner workspace=$(blocking.bytes) bytes",
+    )
+
     ψ0r .= maybe_to_device(psi_in_r)
     ψ0l .= maybe_to_device(psi_in_l)
+    sub_ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
+    sub_Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
+    sub_JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right)
+    sub_ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3)
+    sub_ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR)
+    sub_ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left)
+    sub_ψw = maybe_on_device_zeros(dt_cplx, NH, NR)
+    sub_μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left)
 
     H = maybe_to_device(H, dt_cplx)
     Jα = maybe_to_device(Jα, dt_cplx)
     Jβ = maybe_to_device(Jβ, dt_cplx)
     Jγ = maybe_to_device(Jγ, dt_cplx)
 
-    # generate all views
+    # ring of T_{p-1}(H) Jα ψr
     ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:3)
-    μ_views = map(x -> view(μ, :, :, x), 1:NC) # Jα, n1, last index
-
-    n1 = 1
-    mul!(ψall_r_views[n1], Jα, ψ0r)
-    kpm_2d!(
-        H,
-        Jγ,
-        Jβ,
-        NC,
-        NR,
-        NH,
-        μ_views[n1],
-        ψ0l, # psi_in_l
-        ψall_r_views[r_i(n1)]; # psi_in_r
-        arr_size = arr_size,
-        right_block = right_block,
-        ψ0r = sub_ψ0r,
-        Jψ0r = sub_Jψ0r,
-        JTnHJψr = sub_JTnHJψr,
-        ψall_r = sub_ψall_r,
-        ψ0l = sub_ψ0l,
-        ψall_l = sub_ψall_l,
-        ψw = sub_ψw,
-        μblock = sub_μblock,
-    )
-
-    n1 = 2
-    mul!(ψall_r_views[n1], H, ψall_r_views[r_ip(n1)])
-    kpm_2d!(
-        H,
-        Jγ,
-        Jβ,
-        NC,
-        NR,
-        NH,
-        μ_views[n1],
-        ψ0l, # psi_in_l
-        ψall_r_views[r_i(n1)]; # psi_in_r
-        arr_size = arr_size,
-        right_block = right_block,
-        ψ0r = sub_ψ0r,
-        Jψ0r = sub_Jψ0r,
-        JTnHJψr = sub_JTnHJψr,
-        ψall_r = sub_ψall_r,
-        ψ0l = sub_ψ0l,
-        ψall_l = sub_ψall_l,
-        ψw = sub_ψw,
-        μblock = sub_μblock,
-    )
-
-    for n1 = 3:NC
-        if verbose >= 1
-            println("n1=$(n1) out of $(NC)")
+    for p = 1:NC
+        verbose >= 1 && println("p=$(p) out of $(NC)")
+        if p == 1
+            mul!(ψall_r_views[1], Jα, ψ0r)
+        elseif p == 2
+            mul!(ψall_r_views[2], H, ψall_r_views[1])
+        else
+            chebyshev_iter_single(H, ψall_r, r_ipp(p), r_ip(p), r_i(p))
         end
-        chebyshev_iter_single(H, ψall_r, r_ipp(n1), r_ip(n1), r_i(n1))
         kpm_2d!(
             H,
             Jγ,
@@ -1216,11 +1183,9 @@ function kpm_3d!(
             NC,
             NR,
             NH,
-            μ_views[n1],
+            view(μ, :, :, p),
             ψ0l, # psi_in_l
-            ψall_r_views[r_i(n1)]; # psi_in_r
-            arr_size = arr_size,
-            right_block = right_block,
+            ψall_r_views[r_i(p)]; # psi_in_r
             ψ0r = sub_ψ0r,
             Jψ0r = sub_Jψ0r,
             JTnHJψr = sub_JTnHJψr,
@@ -1231,6 +1196,7 @@ function kpm_3d!(
             μblock = sub_μblock,
         )
     end
+    return nothing
 end
 
 function kpm_3d(
@@ -1241,8 +1207,9 @@ function kpm_3d(
     NC::Int64,
     NR::Int64,
     NH::Int64;
-    arr_size::Int64 = 3,
-    right_block::Int64 = min(NC, 16),
+    arr_size = :auto,
+    right_block = :auto,
+    workspace_bytes = :auto,
     verbose = 0,
     psi_in_l = nothing,
     psi_in_r = nothing,
@@ -1281,6 +1248,7 @@ function kpm_3d(
         psi_in_r;
         arr_size = arr_size,
         right_block = right_block,
+        workspace_bytes = workspace_bytes,
         verbose = verbose,
     )
     return μ

@@ -234,6 +234,46 @@ end
     @test got ≈ ref rtol = 1e-12 atol = 1e-12
 end
 
+@testset "kpm_3d blockings vs dense reference, distinct probes" begin
+    rng = Xoshiro(807)
+    NH, NR, NC = 14, 3, 7
+    H = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H ./= 1.2 * opnorm(H)
+    Jα = randn(rng, ComplexF64, NH, NH)
+    Jβ = randn(rng, ComplexF64, NH, NH)
+    Jγ = randn(rng, ComplexF64, NH, NH)
+    @test min(norm(Jα * Jβ - Jβ * Jα), norm(Jβ * Jγ - Jγ * Jβ), norm(Jα * Jγ - Jγ * Jα)) > 1
+    ψl = KPM.random_phase_vectors(rng, NH, NR)
+    ψr = KPM.random_phase_vectors(rng, NH, NR)
+    # Set from the arr_size = 3 implementation on this fixture: worst 8.1e-15
+    # absolute (|μ| ≈ 3.1) and 1.8e-14 relative (|μ| ≈ 0.12); |μ| ≥ 0.054.
+    within(got, ref) = all(abs.(got .- ref) .<= 1e-13 .+ 1e-13 .* abs.(ref))
+    ref = _kpm3d_dense_reference(H, Jα, Jβ, Jγ, ψl, ψr, NC)
+
+    @test KPM.kpm_2d_blocking(NH, NR, NC).arr_size == NC
+    # Default (all left states fit), left tiles 3+3+1 with right tiles 2+2+2+1,
+    # one left slot short of NC, exactly NC, and more than NC.
+    for kw in (
+        NamedTuple(),
+        (arr_size = 3, right_block = 2),
+        (arr_size = NC - 1, right_block = 4),
+        (arr_size = NC, right_block = 3),
+        (arr_size = NC + 3, right_block = 4),
+    )
+        got = KPM.kpm_3d(H, Jα, Jβ, Jγ, NC, NR, NH; psi_in_l = ψl, psi_in_r = ψr, kw...)
+        @test within(got, ref)
+    end
+
+    # kpm_3d! overwrites its output.
+    μ = randn(rng, ComplexF64, NC, NC, NC)
+    KPM.kpm_3d!(H, Jα, Jβ, Jγ, NC, NR, NH, μ, ψl, ψr)
+    @test within(μ, ref)
+
+    ref2 = _kpm3d_dense_reference(H, Jα, Jβ, Jγ, ψl, ψr, 2)
+    got2 = KPM.kpm_3d(H, Jα, Jβ, Jγ, 2, NR, NH; psi_in_l = ψl, psi_in_r = ψr)
+    @test within(got2, ref2)
+end
+
 @testset "kpm_1d and current dense references" begin
     rng = Xoshiro(805)
     NH, NR, NC = 20, 3, 24
