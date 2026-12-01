@@ -23,6 +23,7 @@ const BENCH_SECONDS = 60
 # the baseline laptop; 64 keeps the same path practical while retaining a
 # meaningful block-size comparison. The actual size is in every result JSON.
 const COND_NC = 64
+const KB_NC = 512
 
 """
     square_lattice(Lx, Ly; currents=false)
@@ -172,6 +173,27 @@ function main()
     name = "chebyshev_iter_single_NH262144_NR8"
     workloads[name] = "NH=262144 (512x512 periodic square), NR=8, one raw recurrence step"
     times[name] = benchmark_seconds(() -> KPM.chebyshev_iter_single(Hi, Vpp, Vp))
+
+    # Kubo–Bastin reconstruction: a 64-point Fermi-energy sweep on a fixed
+    # synthetic moment table. The raw-moment call exists on every revision;
+    # the response form only where `kubo_bastin_response` does.
+    mu_kb = randn(Xoshiro(SEED), ComplexF64, KB_NC, KB_NC)
+    Efs = collect(range(-0.9, 0.9; length = 64))
+    name = "kubo_bastin_cond_NC$(KB_NC)_Ef64"
+    workloads[name] = "synthetic NC=$(KB_NC) moment table, 64 Fermi energies, beta=Inf, raw-moment calls"
+    times[name] = benchmark_seconds(
+        () -> [KPM.kubo_bastin_cond(mu_kb, 1.0, Ef; NH = 1000, area = 1.0) for Ef in Efs],
+    )
+    name = "kubo_bastin_response_NC$(KB_NC)_Ef64"
+    workloads[name] = "synthetic NC=$(KB_NC) moment table, 64 Fermi energies, beta=Inf, one response build"
+    times[name] = if isdefined(KPM, :kubo_bastin_response)
+        benchmark_seconds() do
+            r = KPM.kubo_bastin_response(mu_kb, 1.0; NH = 1000)
+            return [KPM.kubo_bastin_cond(r, Ef; area = 1.0) for Ef in Efs]
+        end
+    else
+        nothing
+    end
 
     println("| case | seconds |")
     println("| --- | ---: |")

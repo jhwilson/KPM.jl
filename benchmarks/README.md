@@ -35,6 +35,8 @@ outside the timed regions.
 | `kpm_2d_cond_NH16384_NC64_NR4_*` | Conductivity moments on a 128x128 lattice, using minimum-image bond currents `Jα[i,j] = H[i,j](rᵢ-rⱼ)α`; runs package-default, `arr_size=3`, and (when accepted) `arr_size=64`. This is shrunk from the requested `NC=256` via `NC=128` because both full sampled configurations exceeded five minutes on the baseline laptop. |
 | `chebyshev_action_NH65536_NC1024_NR8_K2` | Two Jackson-damped Fermi-step polynomial actions sharing one recurrence. |
 | `chebyshev_iter_single_NH262144_NR8` | One raw, preallocated Chebyshev recurrence step. |
+| `kubo_bastin_cond_NC512_Ef64` | Kubo–Bastin reconstruction at 64 Fermi energies from a synthetic `NC=512` moment table, one raw-moment call per energy. |
+| `kubo_bastin_response_NC512_Ef64` | The same sweep through one `kubo_bastin_response` build; `n/a` on revisions without it. |
 
 Each reported time is BenchmarkTools' minimum of at most three one-evaluation
 samples, with a 60-second sampling cap per case. Values are machine-specific:

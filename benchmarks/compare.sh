@@ -33,6 +33,8 @@ CASES=(
   kpm_2d_cond_NH16384_NC64_NR4_arr_size64
   chebyshev_action_NH65536_NC1024_NR8_K2
   chebyshev_iter_single_NH262144_NR8
+  kubo_bastin_cond_NC512_Ef64
+  kubo_bastin_response_NC512_Ef64
 )
 
 seconds() {
