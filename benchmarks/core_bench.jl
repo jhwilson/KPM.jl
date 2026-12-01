@@ -269,13 +269,15 @@ function main()
          psi3d = KPM.random_phase_vectors(Xoshiro(SEED), 1 << 12, 4))
     end
     for NC in (16, 32), (suffix, kwargs) in (("default", NamedTuple()), ("arr_size$(NC)", (arr_size = NC,)))
-        # kpm_3d does not consult kpm_2d_blocking; the default mirrors its
-        # keyword defaults (arr_size = 3, right_block = min(NC, 16)) and must
-        # change with them.
-        used = (arr_size = get(kwargs, :arr_size, 3), right_block = min(NC, 16))
+        # kpm_3d resolves its blocking with kpm_2d_blocking once it accepts
+        # `workspace_bytes`; before that its defaults were 3 and min(NC, 16).
         bench!(cases, "kpm_3d_NH4096_NC$(NC)_NR4_$(suffix)",
                "NH=4096 (64x64 periodic square, bond disorder 0.5), NC=$(NC), NR=4, vertices (Jx, Jy, Jx-Jy), $(suffix)";
-               blocking = () -> used) do
+               blocking = () -> if any(m -> :workspace_bytes in Base.kwarg_decl(m), methods(KPM.kpm_3d))
+                   KPM.kpm_2d_blocking(1 << 12, 4, NC; kwargs...)
+               else
+                   (arr_size = get(kwargs, :arr_size, 3), right_block = min(NC, 16))
+               end) do
             (; Hn3d, Jx3d, Jy3d, Jd3d, psi3d) = lattice3d()
             () -> KPM.kpm_3d(Hn3d, Jx3d, Jy3d, Jd3d, Int64(NC), Int64(4), Int64(1 << 12); psi_in = psi3d, kwargs...)
         end
