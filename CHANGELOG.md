@@ -79,6 +79,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   allocates 92 times instead of 249, almost all of it the cost of the two
   `Threads.@threads` calls. Results are bit-identical for workspaces that do
   not share memory.
+- `bdg_solve!` builds the moment extraction plan, the recurrence and moment
+  storage, the Gauss–Chebyshev table and the gap-equation bond index once per
+  solve instead of once per iteration; the `kernel` is still evaluated on every
+  iteration. In the onsite benchmark case (N = 256, NC = 256, batch size 64,
+  default kernel, one thread) an iteration allocates 1.7 MB in 269 allocations
+  instead of 10.4 MB in 5010, for about 4.3 MB once per solve.
+  `bdg_channel_moments` and `bdg_site_moments` allocate their work arrays once
+  per call instead of once per batch and gather moments on the host without
+  temporaries. With a kernel returning `Float64` (such as the default),
+  `bdg_channel_update` no longer allocates for every bond: its gap-equation
+  loop ran on values whose type the compiler could not infer. Fields,
+  residuals and scales are bit-identical for the same inputs.
 - `dc_long` passes its kernel weights to the accumulation as column views
   instead of copying a column of the weight table at every step.
 - `dc_long` throws an `ArgumentError` when its workspaces `ψr`, `ψ0` and
