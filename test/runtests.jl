@@ -90,6 +90,10 @@ end
     include("stiffness_test.jl")
 end
 
+@testset "two-energy guards and node cache (applications/stiffness.jl)" begin
+    include("two_energy_contracts_test.jl")
+end
+
 @testset "KPM.jl" begin
     include("integration_test.jl")
 end
