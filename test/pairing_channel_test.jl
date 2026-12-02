@@ -731,3 +731,75 @@ end
         @test nonzeros(op.D) == [0.5, 0.6]
     end
 end
+
+@testset "channel SCF iterations reuse moment storage exactly" begin
+    # batch_size = 4 gives batches 1:4 (bond sources), 5:8 (no gathered bond)
+    # and the short 9:11 (onsite bonds); every iteration after the first reuses
+    # that storage and must equal a fresh computation from its starting fields.
+    N = 11
+    h, _ = channel_chain(N; periodic = false)
+    bond = KPM.PairingChannel([(1, 2), (2, 3), (3, 4)], [1.0, 0.8, 1.2], 2.0, :even)
+    onsite = KPM.PairingChannel([(i, i) for i = 9:11], 1.0, 1.5, :even)
+    channels = [bond, onsite]
+    directed =
+        [(1, 2), (2, 1), (2, 3), (3, 2), (3, 4), (4, 3), (9, 9), (10, 10), (11, 11)]
+    beta = 6.0
+    NC = 64
+    mix = 0.4
+    batch_size = 4
+    op = KPM.BdGOperator(
+        h;
+        mu = 0.1,
+        U = 1.0,
+        n = 0.4 .+ 0.02 .* (1:N),
+        D = KPM.pairing_matrix(N, channels; amplitude = 0.2 + 0.1im),
+        hole_convention = :conjugate,
+    )
+    snapshots = [deepcopy(op)]
+    scales = Float64[]
+    KPM.bdg_solve!(
+        op,
+        channels;
+        beta = beta,
+        NC = NC,
+        mix = mix,
+        batch_size = batch_size,
+        tol_delta = 0.0,
+        tol_n = 0.0,
+        maxiter = 4,
+        callback = (op, iter, entry) -> begin
+            push!(snapshots, deepcopy(op))
+            push!(scales, entry.a)
+        end,
+    )
+    @test length(scales) == 4
+    for t in eachindex(scales)
+        before, after = snapshots[t], snapshots[t+1]
+        Hs = KPM.ScaledOperator(KPM.maybe_to_device(before), scales[t], 0.0)
+        mu_rho, mu_F =
+            KPM.bdg_channel_moments(Hs, N, 1:N, directed, NC; batch_size = batch_size)
+        n_new, amplitudes_new = KPM.bdg_channel_update(
+            mu_rho,
+            mu_F,
+            scales[t];
+            channels = channels,
+            directed_bonds = directed,
+            beta = beta,
+        )
+        expected = ComplexF64[]
+        actual = ComplexF64[]
+        for (c, channel) in pairs(channels), (b, (i, j)) in pairs(channel.bonds)
+            mixed = (1 - mix) * before.D[i, j] + mix * amplitudes_new[c][b]
+            push!(expected, mixed, mixed)
+            push!(actual, after.D[i, j], after.D[j, i])
+        end
+        expected_n = @. (1 - mix) * before.n + mix * n_new
+        if KPM.whichcore()
+            @test actual ≈ expected atol = 1e-10 rtol = 0
+            @test after.n ≈ expected_n atol = 1e-10 rtol = 0
+        else
+            @test actual == expected
+            @test after.n == expected_n
+        end
+    end
+end

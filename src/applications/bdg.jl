@@ -668,6 +668,39 @@ function bdg_channel_moments(
     batch_size::Integer = 64,
     verbose::Integer = 0,
 )
+    workspace = _ChannelMomentWorkspace(Hs, N, sites, directed_bonds, NC, batch_size)
+    if verbose >= 1 && !isempty(sites)
+        capacity = workspace.capacity
+        println("NC = $(NC), sites = $(length(sites)), batch_size = $(capacity)")
+    end
+    return _channel_moments!(workspace, Hs)
+end
+
+# Extraction plan and storage of `bdg_channel_moments`, independent of the
+# operator's values, so one workspace serves every SCF iteration. Its arrays
+# live where operators of type `TO` live; `_channel_moments!` accepts only that
+# type, so the residence cannot change under it.
+struct _ChannelMomentWorkspace{TO,TS,TI}
+    capacity::Int
+    batches::Vector{UnitRange{Int}}
+    rho_idx::Vector{TI}
+    bond_idx::Vector{TI}
+    bond_cols::Vector{Vector{Int}}
+    slots::NTuple{2,TS}
+    rho_work::TS
+    F_work::TS
+    mu_rho::Matrix{Float64}
+    mu_F::Matrix{ComplexF64}
+end
+
+function _ChannelMomentWorkspace(
+    Hs,
+    N::Integer,
+    sites::AbstractVector{<:Integer},
+    directed_bonds::Vector{Tuple{Int,Int}},
+    NC::Integer,
+    batch_size::Integer,
+)
     NC >= 2 || throw(ArgumentError("bdg_channel_moments: NC must be at least 2 (got $NC)"))
     batch_size > 0 || throw(
         ArgumentError("bdg_channel_moments: batch_size must be positive (got $batch_size)"),
@@ -698,58 +731,83 @@ function bdg_channel_moments(
     end
 
     ns = length(sites)
-    mu_rho = zeros(dt_real, NC, ns)
-    mu_F = zeros(dt_cplx, NC, length(directed_bonds))
-    iszero(ns) && return mu_rho, mu_F
-
     twoN = 2Int(N)
-    batch_capacity = min(Int(batch_size), ns)
-    # All batch workspaces live where the operator lives (host, or device for
-    # an assembled GPU operator); extraction is gather/scatter-based so the
-    # same code path serves both. Plain 2D slot buffers keep every device
-    # operation on unwrapped arrays; they are reallocated only when the batch
-    # width changes (at most once, for a final partial batch).
-    psi_slots = (
-        device_zeros_of(Hs, dt_cplx, twoN, batch_capacity),
-        device_zeros_of(Hs, dt_cplx, twoN, batch_capacity),
+    capacity = max(min(Int(batch_size), ns), 1)
+    batches = [first:min(first + capacity - 1, ns) for first = 1:capacity:ns]
+    # Linear indices into a (2N, B) slot: seeds double as density gathers.
+    rho_idx_host = [
+        [(c - 1) * twoN + Int(sites[cg]) for (c, cg) in enumerate(batch)] for
+        batch in batches
+    ]
+    bond_idx_host = [Int[] for _ in batches]
+    bond_cols = [Int[] for _ in batches]
+    for (k, batch) in pairs(batches), (c, cg) in enumerate(batch)
+        for (j, bond_index) in extraction[cg]
+            push!(bond_idx_host[k], (c - 1) * twoN + j + Int(N))
+            push!(bond_cols[k], bond_index)
+        end
+    end
+    max_nb = maximum(length, bond_idx_host; init = 0)
+    rho_idx = map(idx -> to_device_of(Hs, idx), rho_idx_host)
+    bond_idx = map(idx -> to_device_of(Hs, idx), bond_idx_host)
+    slots = (
+        device_zeros_of(Hs, dt_cplx, twoN, capacity),
+        device_zeros_of(Hs, dt_cplx, twoN, capacity),
     )
-    batch_starts = 1:batch_capacity:ns
-    verbose >= 1 && println("NC = $(NC), sites = $(ns), batch_size = $(batch_capacity)")
+    return _ChannelMomentWorkspace{typeof(Hs),typeof(slots[1]),eltype(rho_idx)}(
+        capacity,
+        batches,
+        rho_idx,
+        bond_idx,
+        bond_cols,
+        slots,
+        device_zeros_of(Hs, dt_cplx, capacity, NC),
+        device_zeros_of(Hs, dt_cplx, max_nb, NC),
+        zeros(dt_real, NC, ns),
+        zeros(dt_cplx, NC, length(directed_bonds)),
+    )
+end
 
-    for first_site in batch_starts
-        last_site = min(first_site + batch_capacity - 1, ns)
-        B = last_site - first_site + 1
-        if B != size(psi_slots[1], 2)
-            psi_slots = (
-                device_zeros_of(Hs, dt_cplx, twoN, B),
-                device_zeros_of(Hs, dt_cplx, twoN, B),
-            )
-        else
-            foreach(slot -> fill!(slot, zero(dt_cplx)), psi_slots)
-        end
+# `work[r, m] = slot[idx[r]]`. Device arrays keep the indexed gather; the host
+# method avoids its temporary.
+function _gather_column!(work, m, slot, idx)
+    work[1:length(idx), m] = slot[idx]
+    return nothing
+end
 
-        # Linear indices into a (2N, B) slot: seeds double as density gathers.
-        rho_idx_host =
-            [(c - 1) * twoN + Int(sites[cg]) for (c, cg) in enumerate(first_site:last_site)]
-        bond_idx_host = Int[]
-        bond_cols = Int[]
-        for (c, cg) in enumerate(first_site:last_site)
-            for (j, bond_index) in extraction[cg]
-                push!(bond_idx_host, (c - 1) * twoN + j + Int(N))
-                push!(bond_cols, bond_index)
-            end
-        end
-        nb = length(bond_idx_host)
-        rho_idx = to_device_of(Hs, rho_idx_host)
-        bond_idx = to_device_of(Hs, bond_idx_host)
-        rho_work = device_zeros_of(Hs, dt_cplx, B, NC)
-        F_work = device_zeros_of(Hs, dt_cplx, nb, NC)
+function _gather_column!(
+    work::Matrix,
+    m::Integer,
+    slot::SubArray{<:Any,2,<:Matrix},
+    idx::Vector{Int},
+)
+    @inbounds for r in eachindex(idx)
+        work[r, m] = slot[idx[r]]
+    end
+    return nothing
+end
+
+# Moments of `Hs` into `workspace.mu_rho`, `workspace.mu_F` (returned). Every
+# column of both is written, so neither needs a reset between calls.
+function _channel_moments!(workspace::_ChannelMomentWorkspace{TO}, Hs::TO) where {TO}
+    NC = size(workspace.rho_work, 2)
+    for (k, batch) in pairs(workspace.batches)
+        B = length(batch)
+        # A short last batch uses the leading columns of the slots; the leading
+        # dimension stays 2N, so the linear gather indices remain valid.
+        psi_slots = (view(workspace.slots[1], :, 1:B), view(workspace.slots[2], :, 1:B))
+        foreach(slot -> fill!(slot, zero(dt_cplx)), psi_slots)
+        rho_idx = workspace.rho_idx[k]
+        bond_idx = workspace.bond_idx[k]
+        nb = length(bond_idx)
+        rho_work = workspace.rho_work
+        F_work = workspace.F_work
 
         psi_slots[1][rho_idx] = to_device_of(Hs, fill(one(dt_cplx), B))
 
         function extract_moment!(m, slot)
-            rho_work[:, m] = slot[rho_idx]
-            nb == 0 || (F_work[:, m] = slot[bond_idx])
+            _gather_column!(rho_work, m, slot, rho_idx)
+            nb == 0 || _gather_column!(F_work, m, slot, bond_idx)
             return nothing
         end
 
@@ -770,11 +828,14 @@ function bdg_channel_moments(
             ipp = 3 - ipp
         end
 
-        mu_rho[:, first_site:last_site] .= transpose(real.(maybe_to_host(rho_work)))
-        nb == 0 || (mu_F[:, bond_cols] .= conj.(transpose(maybe_to_host(F_work))))
+        workspace.mu_rho[:, batch] .=
+            real.(transpose(view(maybe_to_host(rho_work), 1:B, :)))
+        nb == 0 || (
+            workspace.mu_F[:, workspace.bond_cols[k]] .=
+                conj.(transpose(view(maybe_to_host(F_work), 1:nb, :)))
+        )
     end
-
-    return mu_rho, mu_F
+    return workspace.mu_rho, workspace.mu_F
 end
 
 """
@@ -876,12 +937,36 @@ function bdg_update(
     beta > 0 || throw(ArgumentError("bdg_update: beta must be positive (got $beta)"))
     a > 0 || throw(ArgumentError("bdg_update: a must be positive (got $a)"))
     Np > 0 || throw(ArgumentError("bdg_update: Np must be positive (got $Np)"))
+    quadrature = _bdg_quadrature(kernel, NC, Np)
+    return _bdg_update(
+        mu_rho,
+        mu_delta,
+        a,
+        quadrature;
+        U = U,
+        beta = beta,
+        g_rho = g_rho,
+    )
+end
 
+# Kernel-dressed Chebyshev weights `gh`, Gauss-Chebyshev nodes and the NC × Np
+# table `C[m, k] = T_{m-1}(nodes[k])`: everything in the field update that
+# depends on neither the moments nor `a`.
+function _bdg_quadrature(kernel, NC::Integer, Np::Integer)
     gh = kernel.(0:(NC-1), NC) .* hn.(0:(NC-1))
     nodes, _ = gausschebyshevt(Np)
     C = cos.((0:(NC-1)) .* acos.(nodes'))
-    wf = fermiFunctions(0.0, Float64(beta)).(a .* nodes) ./ Np
-    integrated = C * wf
+    return (gh = gh, nodes = nodes, C = C, Np = Np)
+end
+
+function _fermi_integrated(quadrature, a, beta)
+    wf = fermiFunctions(0.0, Float64(beta)).(a .* quadrature.nodes) ./ quadrature.Np
+    return quadrature.C * wf
+end
+
+function _bdg_update(mu_rho, mu_delta, a, quadrature; U, beta, g_rho)
+    gh = quadrature.gh
+    integrated = _fermi_integrated(quadrature, a, beta)
     n_new = g_rho .* real.(transpose(gh .* mu_rho) * integrated)
     Delta_new = -collect(Float64, U) .* (transpose(gh .* mu_delta) * integrated)
     return collect(Float64, n_new), collect(ComplexF64, Delta_new)
@@ -923,7 +1008,20 @@ function bdg_channel_update(
     a > 0 || throw(ArgumentError("bdg_channel_update: a must be positive (got $a)"))
     Np > 0 || throw(ArgumentError("bdg_channel_update: Np must be positive (got $Np)"))
     _validate_channel_ownership(channels, "bdg_channel_update")
+    directed_index = _directed_bond_index(channels, directed_bonds)
+    return _bdg_channel_update(
+        mu_rho,
+        mu_F,
+        a,
+        _bdg_quadrature(kernel, size(mu_rho, 1), Np),
+        channels,
+        directed_index;
+        beta = beta,
+        g_rho = g_rho,
+    )
+end
 
+function _directed_bond_index(channels, directed_bonds)
     directed_index = Dict{Tuple{Int,Int},Int}()
     for (index, bond) in pairs(directed_bonds)
         haskey(directed_index, bond) &&
@@ -937,13 +1035,21 @@ function bdg_channel_update(
             haskey(directed_index, (j, i)) ||
             throw(ArgumentError("bdg_channel_update: missing directed bond ($j, $i)"))
     end
+    return directed_index
+end
 
-    NC = size(mu_rho, 1)
-    gh = kernel.(0:(NC-1), NC) .* hn.(0:(NC-1))
-    nodes, _ = gausschebyshevt(Np)
-    C = cos.((0:(NC-1)) .* acos.(nodes'))
-    wf = fermiFunctions(0.0, Float64(beta)).(a .* nodes) ./ Np
-    integrated = C * wf
+function _bdg_channel_update(
+    mu_rho,
+    mu_F,
+    a,
+    quadrature,
+    channels,
+    directed_index;
+    beta,
+    g_rho,
+)
+    gh = quadrature.gh
+    integrated = _fermi_integrated(quadrature, a, beta)
     n_new = g_rho .* real.(transpose(gh .* mu_rho) * integrated)
     F = transpose(gh .* mu_F) * integrated
 
@@ -1756,17 +1862,26 @@ function _scf_model(
         return nothing
     end
 
+    # Built on the first update, from the operator it runs on (which fixes
+    # where the storage lives), then reused for the rest of the solve,
+    # target-filling evaluations included.
+    onsite_bonds = [(i, i) for i = 1:op.N]
+    workspace = quadrature = nothing
     function compute_update(Hs, a)
-        mu_rho, mu_delta = bdg_site_moments(Hs, op.N, 1:op.N, NC; batch_size = batch_size)
-        return bdg_update(
+        if workspace === nothing
+            workspace =
+                _ChannelMomentWorkspace(Hs, op.N, 1:op.N, onsite_bonds, NC, batch_size)
+            quadrature = _bdg_quadrature(kernel, NC, Np)
+        end
+        mu_rho, mu_delta = _channel_moments!(workspace, Hs)
+        return _bdg_update(
             mu_rho,
             mu_delta,
-            a;
+            a,
+            quadrature;
             U = op.U,
             beta = beta,
             g_rho = g_rho,
-            kernel = kernel,
-            Np = Np,
         )
     end
     function residuals(update)
@@ -1820,6 +1935,7 @@ function _scf_model(
     checkpoint_path,
 )
     directed_bonds = _channel_directed_bonds(channels)
+    directed_index = _directed_bond_index(channels, directed_bonds)
     amplitudes = _read_channel_amplitudes(op, structure)
     namplitudes = sum(length, amplitudes)
     function pack_state()
@@ -1850,25 +1966,29 @@ function _scf_model(
         update_density && (@views op.n .= x[(2namplitudes+1):(2namplitudes+op.N)])
         return nothing
     end
+    workspace = quadrature = nothing
     function compute_update(Hs, a)
-        mu_rho, mu_F = bdg_channel_moments(
-            Hs,
-            op.N,
-            1:op.N,
-            directed_bonds,
-            NC;
-            batch_size = batch_size,
-        )
-        return bdg_channel_update(
+        if workspace === nothing
+            workspace = _ChannelMomentWorkspace(
+                Hs,
+                op.N,
+                1:op.N,
+                directed_bonds,
+                NC,
+                batch_size,
+            )
+            quadrature = _bdg_quadrature(kernel, NC, Np)
+        end
+        mu_rho, mu_F = _channel_moments!(workspace, Hs)
+        return _bdg_channel_update(
             mu_rho,
             mu_F,
-            a;
-            channels = channels,
-            directed_bonds = directed_bonds,
+            a,
+            quadrature,
+            channels,
+            directed_index;
             beta = beta,
             g_rho = g_rho,
-            kernel = kernel,
-            Np = Np,
         )
     end
     function residuals(update)

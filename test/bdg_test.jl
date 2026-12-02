@@ -879,3 +879,71 @@ end
     @test_logs (:warn, r"μ: saved=NaN") KPM._warn_restart_differences(p, p, NaN, 0.1)
     @test_logs (:warn, r"current=NaN") KPM._warn_restart_differences(p, p, 0.1, NaN)
 end
+
+@testset "SCF iterations reuse moment storage exactly" begin
+    # Iterations after the first run through moment storage that earlier
+    # iterations and a wider batch used (batches 4, 4, 2); each must equal a
+    # fresh moment and update computation from the fields it started from.
+    N = 10
+    h, _, _ = ring_model(N)
+    beta = 6.0
+    NC = 64
+    mix = 0.4
+    batch_size = 4
+    op = KPM.BdGOperator(
+        h;
+        mu = -0.3,
+        U = 1.5 .+ 0.1 .* (1:N),
+        n = 0.4 .+ 0.02 .* (1:N),
+        Delta = 0.2 .* cis.(0.3 .* (1:N)),
+    )
+    snapshots = [deepcopy(op)]
+    scales = Float64[]
+    KPM.bdg_solve!(
+        op;
+        beta = beta,
+        NC = NC,
+        mix = mix,
+        batch_size = batch_size,
+        tol_delta = 0.0,
+        tol_n = 0.0,
+        maxiter = 4,
+        callback = (op, iter, entry) -> begin
+            push!(snapshots, deepcopy(op))
+            push!(scales, entry.a)
+        end,
+    )
+    @test length(scales) == 4
+    for t in eachindex(scales)
+        before, after = snapshots[t], snapshots[t+1]
+        Hs = KPM.ScaledOperator(KPM.maybe_to_device(before), scales[t], 0.0)
+        mu_rho, mu_delta =
+            KPM.bdg_site_moments(Hs, N, 1:N, NC; batch_size = batch_size)
+        n_new, Delta_new =
+            KPM.bdg_update(mu_rho, mu_delta, scales[t]; U = before.U, beta = beta)
+        expected_Delta = @. (1 - mix) * before.Δ + mix * Delta_new
+        expected_n = @. (1 - mix) * before.n + mix * n_new
+        if KPM.whichcore()
+            @test after.Δ ≈ expected_Delta atol = 1e-10 rtol = 0
+            @test after.n ≈ expected_n atol = 1e-10 rtol = 0
+        else
+            @test after.Δ == expected_Delta
+            @test after.n == expected_n
+        end
+    end
+
+    # The moment workspace serves only the operator type it was built for, so
+    # its arrays cannot end up on a different device than the operator.
+    workspace = KPM._ChannelMomentWorkspace(
+        KPM.ScaledOperator(op, 3.0, 0.0),
+        N,
+        1:N,
+        [(i, i) for i = 1:N],
+        NC,
+        batch_size,
+    )
+    @test_throws MethodError KPM._channel_moments!(
+        workspace,
+        KPM.ScaledOperator(KPM.bdg_assemble(op), 3.0, 0.0),
+    )
+end
