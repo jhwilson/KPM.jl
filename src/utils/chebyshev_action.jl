@@ -35,9 +35,11 @@ columns of different effective order are zero-padded (exact). Workspaces and
 must be a plain dense array resident with `Hn` and is always complex, even
 for real `Hn` and `V`.
 
-`slots` optionally supplies the two preallocated complex `NH × NR` recurrence
-workspaces; this keyword is provisional and may change with the workspace
-conventions of the moment routines. Every `check_every` iterations (and at the last) the freshly
+`slots` optionally supplies the two complex `NH × NR` recurrence workspaces,
+resident with `Hn` and aliasing neither each other nor `out`, `V` or `Hn`.
+Their contents on entry are ignored and on return unspecified, so one pair
+can serve any number of calls of the same size. Every `check_every`
+iterations (and at the last) the freshly
 written slot is checked by `_check_chebyshev_columns` against the
 seed column norms (`|T_n(x)| ≤ 1` on `[−1, 1]` makes every column
 non-expanding for a valid rescaling), throwing when the recurrence grows
