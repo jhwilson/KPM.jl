@@ -22,7 +22,12 @@ Build it with [`two_energy_nodes`](@ref). Fields:
 
 `Gamma` depends only on the moments, `NC`, the kernel, and `Np`, and is only
 meaningful on the grid `x` it was contracted on; `P` does not depend on `Np`.
-Treat the arrays as read-only. Everything is stored in double precision.
+Treat the arrays as read-only. Everything is stored in double precision. The
+constructor checks only the array shapes and that `a` and `NH` are positive;
+it cannot verify the provenance of the arrays, and a mismatch in the fields
+the chosen branch uses (`P` for `eta == 0`; `Gamma` and `x` for `eta > 0`) can
+silently give an incorrect response, so build caches with
+[`two_energy_nodes`](@ref).
 """
 struct TwoEnergyNodes
     Gamma::Matrix{ComplexF64}
@@ -130,7 +135,14 @@ For `eta > 0` it is the node sum
     Pi = (g_J NH / (volume Np^2)) sum_{P,Q} Gamma[P,Q] F(E_P, E_Q),
 
 with `F = (f_P - f_Q) / (omega + E_P - E_Q + i eta)`, at cost `O(Np^2)` and no
-`Np × Np` allocation.
+`Np × Np` allocation. For `omega == 0` and finite `beta`, as `eta → 0` at
+fixed `Np` the sum tends to its off-diagonal (`P ≠ Q`) part, which lacks the
+diagonal of the node quadrature of the static integral,
+`(g_J NH / (volume Np^2)) sum_P Gamma[P,P] f'(E_P)`; for fixed moments that
+omitted term is `O(1/Np)`, separate from the ordinary quadrature error of the
+grid. Where `omega + E_P - E_Q` can come close to zero, the width-`eta` kernel
+is resolved when `eta` is large compared with the local node spacing; the
+band-centre spacing `π a / Np` is a guide for this, not a necessary condition.
 
 For `eta == 0`, which requires `omega == 0` and finite `beta`, it is the
 continuum double integral of the kernel-improved polynomial against the Fermi
