@@ -1621,7 +1621,6 @@ _flatten_amplitudes(amplitudes) = reduce(vcat, amplitudes; init = ComplexF64[])
                mu_bracket=(-Inf, Inf), mu_tol=1e-4, mu_maxiter=60,
                rescale_eps=0.2, callback=nothing, checkpoint_path=nothing,
                checkpoint_every=10, restart=nothing, verbose=0) -> BdGSCFResult
-    bdg_solve!(op, channels; kwargs...) -> BdGSCFResult
 
 Solve the local reduced BdG fixed-point equations by damped fixed-point
 iteration. `mixing=:linear` (default) is plain linear mixing with weight
@@ -1646,13 +1645,6 @@ parameters are warned about but allowed. Restart cannot be
 combined with `target_filling` because the outer bisection state is not
 checkpointed.
 
-With `channels`, solve the per-bond channel gap equations instead (same
-keywords). The packed SCF unknowns are the real and imaginary parts of every
-channel amplitude, followed by density when `update_density=true`. `op.U`
-retains only its Hartree role; pairing is generated exclusively by
-`channels`. Pairing entries in `op.D` outside the declared channels are held
-fixed and are never written by the solver.
-
 With a CUDA GPU active and a sparse `h` with matrix `D` blocks, each
 iteration bakes the current fields into a fresh assembled device operator
 ([`bdg_assemble`](@ref)) and runs the power iteration and moment recurrence
@@ -1660,9 +1652,24 @@ on the GPU; fields, mixing, and checkpoints stay on the host. Operators that
 cannot be assembled to the device (matrix-free or dense blocks) run entirely
 on the host.
 """
-function bdg_solve!(
+bdg_solve!(op::BdGOperator; kwargs...) = _bdg_solve!(op, nothing; kwargs...)
+
+"""
+    bdg_solve!(op, channels; kwargs...) -> BdGSCFResult
+
+Solve the per-bond channel gap equations. The packed SCF unknowns are the
+real and imaginary parts of every channel amplitude, followed by density
+when `update_density=true`. `op.U` retains only its Hartree role; pairing is
+generated exclusively by `channels`. Pairing entries in `op.D` outside the
+declared channels are held fixed and are never written by the solver.
+"""
+bdg_solve!(op::BdGOperator, channels::Vector{PairingChannel}; kwargs...) =
+    _bdg_solve!(op, channels; kwargs...)
+
+# `channels === nothing` solves the onsite gap equation.
+function _bdg_solve!(
     op::BdGOperator,
-    channels::Union{Nothing,Vector{PairingChannel}} = nothing;
+    channels::Union{Nothing,Vector{PairingChannel}};
     beta::Real,
     NC::Integer = 512,
     g_rho::Real = 2.0,
@@ -1829,8 +1836,8 @@ function bdg_solve!(
     )
 end
 
-# The model-specific half of `bdg_solve!`: the closures `_bdg_scf_driver!` needs,
-# for onsite pairing (`channels === nothing`) or for pairing channels.
+# The model-specific half of `_bdg_solve!`: the closures `_bdg_scf_driver!`
+# needs, for onsite pairing (`channels === nothing`) or for pairing channels.
 function _scf_model(
     op::BdGOperator,
     ::Nothing,

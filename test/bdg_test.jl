@@ -947,3 +947,24 @@ end
         KPM.ScaledOperator(KPM.bdg_assemble(op), 3.0, 0.0),
     )
 end
+
+@testset "bdg_solve! accepts only its two call forms" begin
+    h, _, _ = ring_model(4)
+    make_op() = KPM.BdGOperator(
+        h;
+        mu = 0.1,
+        U = 2.0,
+        n = fill(0.5, 4),
+        Delta = fill(0.2 + 0.1im, 4),
+    )
+    op = make_op()
+    @test_throws MethodError KPM.bdg_solve!(
+        op,
+        nothing;
+        beta = 1.0,
+        NC = 2,
+        maxiter = 1,
+    )
+    @test op.Δ == make_op().Δ
+    @test op.n == make_op().n
+end
