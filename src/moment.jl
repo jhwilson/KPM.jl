@@ -118,12 +118,17 @@ function kpm_1d_current end
 """
 $(METHODLIST)
 
-In place KPM2D. This is also the main building block for KPM_2D.
+In-place 2D KPM moments; the building block of [`kpm_2d`](@ref).
 
-Calculates `ψ0l * Tm(H) * Jβ * Tn(H) * Jα * ψ0r`.  When `ψ0r` and `ψ0l` are
-chosen to be random and identical, the output approximates `tr(Tm(H) Jβ Tn(H) Jα)`.
-The accuracy is ``\\sim O(1/sqrt(NR * NH))`` with NR repetitions. NC controls
-the energy resolution of the result.
+With probe columns `ψl_i = psi_in_l[:, i]` and `ψr_i = psi_in_r[:, i]`, the
+result is the stochastic estimate
+
+    μ[n+1, m+1] = (1/NR) Σ_i ⟨T_m(H) ψl_i | Jβ T_n(H) Jα ψr_i⟩,   0 ≤ n, m < NC,
+
+so the first index is the order between `Jβ` and `Jα`. With identical
+unit-norm random-phase probes (`random_phase_vectors`) it estimates the
+normalized trace `Tr[Jα T_m(H) Jβ T_n(H)] / NH`, with stochastic error
+`O(1/sqrt(NR * NH))`. NC controls the energy resolution of the result.
 
 Output: nothing. Result is saved on μ.
 
@@ -143,7 +148,8 @@ Output: nothing. Result is saved on μ.
 
   - `μ` : 2D Array of dimension (NC, NC). Results will be updated here. Any data
     will be overwritten, but only after the blocking and the probe sizes have
-    been checked: a call that throws there leaves `μ` as it was.
+    been checked: a call that throws there leaves `μ` as it was. The probes
+    must not share memory with `μ`, which is cleared before they are read.
 
   - `psi_in` : Set `psi_in_l` and `psi_in_r`. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
@@ -200,15 +206,15 @@ function kpm_2d! end
 """
 $(METHODLIST)
 
-The simple version of 2D KPM that returns the moment.
-Calculate moments for 2D KPM.
+Allocate and return the `NC × NC` `ComplexF64` table of 2D KPM moments
+computed by [`kpm_2d!`](@ref):
 
-Calculates `ψ0l * Tm(H) * Jβ * Tn(H) * Jα * ψ0r`.
-When ψ0r and ψ0l are chosen to be random and identical, the output approximates
-tr(Tm(H) Jβ Tn(H) Jα). The accuracy is ~ O(1/sqrt(NR * NH)). NC controls the
-energy resolution of the result.
+    μ[n+1, m+1] = (1/NR) Σ_i ⟨T_m(H) ψl_i | Jβ T_n(H) Jα ψr_i⟩,   0 ≤ n, m < NC,
 
-Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
+which for identical unit-norm random-phase probes estimates
+`Tr[Jα T_m(H) Jβ T_n(H)] / NH` with stochastic error `O(1/sqrt(NR * NH))`.
+Without probes, random-phase probes are drawn. Matrix-free operators must
+meet the `mul!` requirements stated for `kpm_2d!`.
 
 **ARGS**
 
@@ -225,7 +231,7 @@ Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
     Integer. KPM cutoff order, at least 2.
 
   - `NR`
-    Integer. Number of random vectors to choose from. When skipped, understood as NR=1.
+    Integer. Number of probe columns.
 
   - `NH`
     Integer. Dimension of H, Jα and Jβ
