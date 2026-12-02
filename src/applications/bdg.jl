@@ -1497,6 +1497,17 @@ function _bdg_scf_driver!(
     )
 end
 
+function _channel_directed_bonds(channels::Vector{PairingChannel})
+    directed = Tuple{Int,Int}[]
+    for channel in channels, (i, j) in channel.bonds
+        push!(directed, (i, j))
+        i == j || push!(directed, (j, i))
+    end
+    return directed
+end
+
+_flatten_amplitudes(amplitudes) = reduce(vcat, amplitudes; init = ComplexF64[])
+
 """
     bdg_solve!(op; beta, NC=512, g_rho=2.0, mix=0.1, tol_delta=1e-6,
                tol_n=1e-6, maxiter=500, kernel=JacksonKernel, Np=2NC,
@@ -1504,6 +1515,7 @@ end
                mu_bracket=(-Inf, Inf), mu_tol=1e-4, mu_maxiter=60,
                rescale_eps=0.2, callback=nothing, checkpoint_path=nothing,
                checkpoint_every=10, restart=nothing, verbose=0) -> BdGSCFResult
+    bdg_solve!(op, channels; kwargs...) -> BdGSCFResult
 
 Solve the local reduced BdG fixed-point equations by damped fixed-point
 iteration. `mixing=:linear` (default) is plain linear mixing with weight
@@ -1528,6 +1540,13 @@ parameters are warned about but allowed. Restart cannot be
 combined with `target_filling` because the outer bisection state is not
 checkpointed.
 
+With `channels`, solve the per-bond channel gap equations instead (same
+keywords). The packed SCF unknowns are the real and imaginary parts of every
+channel amplitude, followed by density when `update_density=true`. `op.U`
+retains only its Hartree role; pairing is generated exclusively by
+`channels`. Pairing entries in `op.D` outside the declared channels are held
+fixed and are never written by the solver.
+
 With a CUDA GPU active and a sparse `h` with matrix `D` blocks, each
 iteration bakes the current fields into a fresh assembled device operator
 ([`bdg_assemble`](@ref)) and runs the power iteration and moment recurrence
@@ -1536,228 +1555,8 @@ cannot be assembled to the device (matrix-free or dense blocks) run entirely
 on the host.
 """
 function bdg_solve!(
-    op::BdGOperator;
-    beta::Real,
-    NC::Integer = 512,
-    g_rho::Real = 2.0,
-    mix::Real = 0.1,
-    tol_delta::Real = 1e-6,
-    tol_n::Real = 1e-6,
-    maxiter::Integer = 500,
-    kernel = JacksonKernel,
-    Np::Integer = 2 * NC,
-    batch_size::Integer = 64,
-    update_density::Bool = true,
-    target_filling::Union{Nothing,Real} = nothing,
-    mu_bracket::Tuple{Real,Real} = (-Inf, Inf),
-    mu_tol::Real = 1e-4,
-    mu_maxiter::Integer = 60,
-    rescale_eps::Real = 0.2,
-    callback = nothing,
-    checkpoint_path::Union{Nothing,AbstractString} = nothing,
-    checkpoint_every::Integer = 10,
-    restart::Union{Nothing,AbstractString} = nothing,
-    mixing::Symbol = :linear,
-    anderson_history::Integer = 6,
-    anderson_delay::Integer = 5,
-    anderson_max_step::Real = 50.0,
-    verbose::Integer = 0,
-)
-    op.D isa Diagonal || throw(
-        ArgumentError(
-            "bdg_solve!: the onsite gap equation requires Diagonal (onsite) pairing; bond-channel self-consistency is not yet implemented",
-        ),
-    )
-    beta > 0 || throw(ArgumentError("bdg_solve!: beta must be positive (got $beta)"))
-    NC >= 2 || throw(ArgumentError("bdg_solve!: NC must be at least 2 (got $NC)"))
-    Np > 0 || throw(ArgumentError("bdg_solve!: Np must be positive (got $Np)"))
-    0 < mix <= 1 ||
-        throw(ArgumentError("bdg_solve!: mix must satisfy 0 < mix <= 1 (got $mix)"))
-    tol_delta >= 0 ||
-        throw(ArgumentError("bdg_solve!: tol_delta must be nonnegative (got $tol_delta)"))
-    tol_n >= 0 || throw(ArgumentError("bdg_solve!: tol_n must be nonnegative (got $tol_n)"))
-    maxiter > 0 ||
-        throw(ArgumentError("bdg_solve!: maxiter must be positive (got $maxiter)"))
-    batch_size > 0 ||
-        throw(ArgumentError("bdg_solve!: batch_size must be positive (got $batch_size)"))
-    0 < rescale_eps < 2 || throw(
-        ArgumentError(
-            "bdg_solve!: rescale_eps must satisfy 0 < rescale_eps < 2 (got $rescale_eps)",
-        ),
-    )
-    mu_tol >= 0 ||
-        throw(ArgumentError("bdg_solve!: mu_tol must be nonnegative (got $mu_tol)"))
-    mu_maxiter > 0 ||
-        throw(ArgumentError("bdg_solve!: mu_maxiter must be positive (got $mu_maxiter)"))
-    checkpoint_every > 0 || throw(
-        ArgumentError(
-            "bdg_solve!: checkpoint_every must be positive (got $checkpoint_every)",
-        ),
-    )
-    restart !== nothing &&
-        target_filling !== nothing &&
-        throw(
-            ArgumentError(
-                "bdg_solve!: restart cannot be combined with target_filling because the bisection state is not checkpointed",
-            ),
-        )
-    mixing in (:linear, :anderson) || throw(
-        ArgumentError("bdg_solve!: mixing must be :linear or :anderson (got $mixing)"),
-    )
-    anderson_history >= 1 || throw(
-        ArgumentError(
-            "bdg_solve!: anderson_history must be positive (got $anderson_history)",
-        ),
-    )
-    anderson_delay >= 0 || throw(
-        ArgumentError(
-            "bdg_solve!: anderson_delay must be nonnegative (got $anderson_delay)",
-        ),
-    )
-    anderson_max_step > 0 || throw(
-        ArgumentError(
-            "bdg_solve!: anderson_max_step must be positive (got $anderson_max_step)",
-        ),
-    )
-
-    kernel_name = try
-        string(nameof(kernel))
-    catch
-        string(nameof(typeof(kernel)))
-    end
-    params = (
-        beta = beta,
-        NC = NC,
-        Np = Np,
-        g_rho = g_rho,
-        mix = mix,
-        tol_delta = tol_delta,
-        tol_n = tol_n,
-        kernel = kernel_name,
-        update_density = update_density,
-        rescale_eps = rescale_eps,
-        mixing = string(mixing),
-        anderson_history = anderson_history,
-        anderson_delay = anderson_delay,
-        anderson_max_step = anderson_max_step,
-    )
-    mu_current = op.μ
-    history, v_power, saved_params =
-        restart === nothing ? (NamedTuple[], nothing, nothing) : bdg_restore!(op, restart)
-    restart === nothing || _warn_restart_differences(params, saved_params, op.μ, mu_current)
-
-    Nsites = op.N
-    pack_state() = if update_density
-        vcat(real.(op.Δ), imag.(op.Δ), copy(op.n))
-    else
-        vcat(real.(op.Δ), imag.(op.Δ))
-    end
-    pack_out(update) = if update_density
-        vcat(real.(update[2]), imag.(update[2]), update[1])
-    else
-        vcat(real.(update[2]), imag.(update[2]))
-    end
-    function set_state!(x)
-        @views op.Δ .= complex.(x[1:Nsites], x[(Nsites+1):2Nsites])
-        update_density && (@views op.n .= x[(2Nsites+1):3Nsites])
-        return nothing
-    end
-
-    function compute_update(Hs, a)
-        mu_rho, mu_delta =
-            bdg_site_moments(Hs, op.N, 1:op.N, Int(NC); batch_size = Int(batch_size))
-        return bdg_update(
-            mu_rho,
-            mu_delta,
-            a;
-            U = op.U,
-            beta = beta,
-            g_rho = g_rho,
-            kernel = kernel,
-            Np = Int(Np),
-        )
-    end
-    function residuals(update)
-        n_new, Delta_new = update
-        res_d_abs = norm(Delta_new .- op.Δ, Inf)
-        res_d_rel = res_d_abs / max(norm(Delta_new, Inf), eps())
-        if update_density
-            res_n_abs = norm(n_new .- op.n, Inf)
-            res_n_rel = res_n_abs / max(norm(n_new, Inf), eps())
-        else
-            res_n_abs = 0.0
-            res_n_rel = 0.0
-        end
-        return res_d_abs, res_d_rel, res_n_abs, res_n_rel
-    end
-    function linear_update!(update)
-        n_new, Delta_new = update
-        @. op.Δ = (1 - mix) * op.Δ + mix * Delta_new
-        if update_density
-            @. op.n = (1 - mix) * op.n + mix * n_new
-        end
-        return nothing
-    end
-    checkpoint!(history, v_power, params) =
-        bdg_checkpoint(checkpoint_path, op, history, v_power, params)
-
-    return _bdg_scf_driver!(
-        op;
-        compute_update = compute_update,
-        pack_state = pack_state,
-        pack_out = pack_out,
-        set_state! = set_state!,
-        linear_update! = linear_update!,
-        residuals = residuals,
-        max_delta = (() -> maximum(abs, op.Δ)),
-        checkpoint! = checkpoint!,
-        history = history,
-        v_power = v_power,
-        params = params,
-        mix = mix,
-        tol_delta = tol_delta,
-        tol_n = tol_n,
-        maxiter = maxiter,
-        update_density = update_density,
-        target_filling = target_filling,
-        mu_bracket = mu_bracket,
-        mu_tol = mu_tol,
-        mu_maxiter = mu_maxiter,
-        rescale_eps = rescale_eps,
-        callback = callback,
-        checkpoint_path = checkpoint_path,
-        checkpoint_every = checkpoint_every,
-        mixing = mixing,
-        anderson_history = anderson_history,
-        anderson_delay = anderson_delay,
-        anderson_max_step = anderson_max_step,
-        verbose = verbose,
-    )
-end
-
-function _channel_directed_bonds(channels::Vector{PairingChannel})
-    directed = Tuple{Int,Int}[]
-    for channel in channels, (i, j) in channel.bonds
-        push!(directed, (i, j))
-        i == j || push!(directed, (j, i))
-    end
-    return directed
-end
-
-_flatten_amplitudes(amplitudes) = reduce(vcat, amplitudes; init = ComplexF64[])
-
-"""
-    bdg_solve!(op, channels; kwargs...) -> BdGSCFResult
-
-Solve the per-bond channel gap equations. The packed SCF unknowns are the
-real and imaginary parts of every channel amplitude, followed by density
-when `update_density=true`. `op.U` retains only its Hartree role; pairing is
-generated exclusively by `channels`. Pairing entries in `op.D` outside the
-declared channels are held fixed and are never written by the solver.
-"""
-function bdg_solve!(
     op::BdGOperator,
-    channels::Vector{PairingChannel};
+    channels::Union{Nothing,Vector{PairingChannel}} = nothing;
     beta::Real,
     NC::Integer = 512,
     g_rho::Real = 2.0,
@@ -1784,11 +1583,19 @@ function bdg_solve!(
     anderson_max_step::Real = 50.0,
     verbose::Integer = 0,
 )
-    op.hole_convention === :conjugate || throw(
-        ArgumentError(
-            "bdg_solve!: pairing-channel self-consistency requires hole_convention=:conjugate because transpose-parity symmetrization presumes same-block fermionic exchange; an intervalley partner-valley pairing map is not implemented",
-        ),
-    )
+    if channels === nothing
+        op.D isa Diagonal || throw(
+            ArgumentError(
+                "bdg_solve!: the onsite gap equation requires Diagonal (onsite) pairing; bond-channel self-consistency is not yet implemented",
+            ),
+        )
+    else
+        op.hole_convention === :conjugate || throw(
+            ArgumentError(
+                "bdg_solve!: pairing-channel self-consistency requires hole_convention=:conjugate because transpose-parity symmetrization presumes same-block fermionic exchange; an intervalley partner-valley pairing map is not implemented",
+            ),
+        )
+    end
     beta > 0 || throw(ArgumentError("bdg_solve!: beta must be positive (got $beta)"))
     NC >= 2 || throw(ArgumentError("bdg_solve!: NC must be at least 2 (got $NC)"))
     Np > 0 || throw(ArgumentError("bdg_solve!: Np must be positive (got $Np)"))
@@ -1840,9 +1647,10 @@ function bdg_solve!(
             "bdg_solve!: anderson_max_step must be positive (got $anderson_max_step)",
         ),
     )
+    # Must throw before the restore below mutates `op`.
+    structure =
+        channels === nothing ? nothing : _channel_structure(op, channels, "bdg_solve!")
 
-    structure = _channel_structure(op, channels, "bdg_solve!")
-    directed_bonds = _channel_directed_bonds(channels)
     kernel_name = try
         string(nameof(kernel))
     catch
@@ -1867,11 +1675,151 @@ function bdg_solve!(
     mu_current = op.μ
     history, v_power, saved_params = if restart === nothing
         (NamedTuple[], nothing, nothing)
+    elseif channels === nothing
+        bdg_restore!(op, restart)
     else
         bdg_restore!(op, channels, restart)
     end
     restart === nothing || _warn_restart_differences(params, saved_params, op.μ, mu_current)
 
+    model = _scf_model(
+        op,
+        channels,
+        structure;
+        beta = beta,
+        NC = Int(NC),
+        g_rho = g_rho,
+        mix = mix,
+        kernel = kernel,
+        Np = Int(Np),
+        batch_size = Int(batch_size),
+        update_density = update_density,
+        checkpoint_path = checkpoint_path,
+    )
+    return _bdg_scf_driver!(
+        op;
+        model...,
+        history = history,
+        v_power = v_power,
+        params = params,
+        mix = mix,
+        tol_delta = tol_delta,
+        tol_n = tol_n,
+        maxiter = maxiter,
+        update_density = update_density,
+        target_filling = target_filling,
+        mu_bracket = mu_bracket,
+        mu_tol = mu_tol,
+        mu_maxiter = mu_maxiter,
+        rescale_eps = rescale_eps,
+        callback = callback,
+        checkpoint_path = checkpoint_path,
+        checkpoint_every = checkpoint_every,
+        mixing = mixing,
+        anderson_history = anderson_history,
+        anderson_delay = anderson_delay,
+        anderson_max_step = anderson_max_step,
+        verbose = verbose,
+    )
+end
+
+# The model-specific half of `bdg_solve!`: the closures `_bdg_scf_driver!` needs,
+# for onsite pairing (`channels === nothing`) or for pairing channels.
+function _scf_model(
+    op::BdGOperator,
+    ::Nothing,
+    ::Nothing;
+    beta,
+    NC,
+    g_rho,
+    mix,
+    kernel,
+    Np,
+    batch_size,
+    update_density,
+    checkpoint_path,
+)
+    Nsites = op.N
+    pack_state() = if update_density
+        vcat(real.(op.Δ), imag.(op.Δ), copy(op.n))
+    else
+        vcat(real.(op.Δ), imag.(op.Δ))
+    end
+    pack_out(update) = if update_density
+        vcat(real.(update[2]), imag.(update[2]), update[1])
+    else
+        vcat(real.(update[2]), imag.(update[2]))
+    end
+    function set_state!(x)
+        @views op.Δ .= complex.(x[1:Nsites], x[(Nsites+1):2Nsites])
+        update_density && (@views op.n .= x[(2Nsites+1):3Nsites])
+        return nothing
+    end
+
+    function compute_update(Hs, a)
+        mu_rho, mu_delta = bdg_site_moments(Hs, op.N, 1:op.N, NC; batch_size = batch_size)
+        return bdg_update(
+            mu_rho,
+            mu_delta,
+            a;
+            U = op.U,
+            beta = beta,
+            g_rho = g_rho,
+            kernel = kernel,
+            Np = Np,
+        )
+    end
+    function residuals(update)
+        n_new, Delta_new = update
+        res_d_abs = norm(Delta_new .- op.Δ, Inf)
+        res_d_rel = res_d_abs / max(norm(Delta_new, Inf), eps())
+        if update_density
+            res_n_abs = norm(n_new .- op.n, Inf)
+            res_n_rel = res_n_abs / max(norm(n_new, Inf), eps())
+        else
+            res_n_abs = 0.0
+            res_n_rel = 0.0
+        end
+        return res_d_abs, res_d_rel, res_n_abs, res_n_rel
+    end
+    function linear_update!(update)
+        n_new, Delta_new = update
+        @. op.Δ = (1 - mix) * op.Δ + mix * Delta_new
+        if update_density
+            @. op.n = (1 - mix) * op.n + mix * n_new
+        end
+        return nothing
+    end
+    max_delta() = maximum(abs, op.Δ)
+    checkpoint!(history, v_power, params) =
+        bdg_checkpoint(checkpoint_path, op, history, v_power, params)
+    return (;
+        compute_update,
+        pack_state,
+        pack_out,
+        set_state!,
+        linear_update!,
+        residuals,
+        max_delta,
+        checkpoint!,
+    )
+end
+
+function _scf_model(
+    op::BdGOperator,
+    channels::Vector{PairingChannel},
+    structure;
+    beta,
+    NC,
+    g_rho,
+    mix,
+    kernel,
+    Np,
+    batch_size,
+    update_density,
+    checkpoint_path,
+)
+    directed_bonds = _channel_directed_bonds(channels)
     amplitudes = _read_channel_amplitudes(op, structure)
     namplitudes = sum(length, amplitudes)
     function pack_state()
@@ -1908,8 +1856,8 @@ function bdg_solve!(
             op.N,
             1:op.N,
             directed_bonds,
-            Int(NC);
-            batch_size = Int(batch_size),
+            NC;
+            batch_size = batch_size,
         )
         return bdg_channel_update(
             mu_rho,
@@ -1920,7 +1868,7 @@ function bdg_solve!(
             beta = beta,
             g_rho = g_rho,
             kernel = kernel,
-            Np = Int(Np),
+            Np = Np,
         )
     end
     function residuals(update)
@@ -1949,39 +1897,17 @@ function bdg_solve!(
         end
         return nothing
     end
+    max_delta() = maximum(abs, _flatten_amplitudes(amplitudes); init = 0.0)
     checkpoint!(history, v_power, params) =
         bdg_checkpoint(checkpoint_path, op, channels, amplitudes, history, v_power, params)
-
-    return _bdg_scf_driver!(
-        op;
-        compute_update = compute_update,
-        pack_state = pack_state,
-        pack_out = pack_out,
-        set_state! = set_state!,
-        linear_update! = linear_update!,
-        residuals = residuals,
-        max_delta = (() -> maximum(abs, _flatten_amplitudes(amplitudes); init = 0.0)),
-        checkpoint! = checkpoint!,
-        history = history,
-        v_power = v_power,
-        params = params,
-        mix = mix,
-        tol_delta = tol_delta,
-        tol_n = tol_n,
-        maxiter = maxiter,
-        update_density = update_density,
-        target_filling = target_filling,
-        mu_bracket = mu_bracket,
-        mu_tol = mu_tol,
-        mu_maxiter = mu_maxiter,
-        rescale_eps = rescale_eps,
-        callback = callback,
-        checkpoint_path = checkpoint_path,
-        checkpoint_every = checkpoint_every,
-        mixing = mixing,
-        anderson_history = anderson_history,
-        anderson_delay = anderson_delay,
-        anderson_max_step = anderson_max_step,
-        verbose = verbose,
+    return (;
+        compute_update,
+        pack_state,
+        pack_out,
+        set_state!,
+        linear_update!,
+        residuals,
+        max_delta,
+        checkpoint!,
     )
 end
