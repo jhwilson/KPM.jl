@@ -26,7 +26,7 @@ resident with `Hn`, in which case it is seeded by direct assignment without a
 host round-trip — and `C` is an `NC × K` coefficient table, real or complex,
 whose rows multiply `T_0 … T_{NC-1}`.
 
-Internal primitive: coefficients are used verbatim — no `hn` factor, no
+Coefficients are used verbatim — no `hn` factor, no
 kernel damping, no moment doubling — so callers supply fully formed series
 (e.g. `(2 - δ_{n0})` factors already included). All `K` coefficient columns
 share one recurrence at an `O(NH · NR · K)` per-step accumulation cost;
@@ -36,8 +36,9 @@ must be a plain dense array resident with `Hn` and is always complex, even
 for real `Hn` and `V`.
 
 `slots` optionally supplies the two preallocated complex `NH × NR` recurrence
-workspaces. Every `check_every` iterations (and at the last) the freshly
-written slot is checked by [`_check_chebyshev_columns`](@ref) against the
+workspaces; this keyword is provisional and may change with the workspace
+conventions of the moment routines. Every `check_every` iterations (and at the last) the freshly
+written slot is checked by `_check_chebyshev_columns` against the
 seed column norms (`|T_n(x)| ≤ 1` on `[−1, 1]` makes every column
 non-expanding for a valid rescaling), throwing when the recurrence grows
 unstably — the rescaling margin was too tight. The guard sees only the

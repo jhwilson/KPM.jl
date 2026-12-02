@@ -15,6 +15,18 @@ function isNotBoundary(ijk, ijk_, sizes, OBC)
     return 1-reduce(|, map(f, ijk-ijk_, sizes, OBC))
 end
 
+eps_float(H) = eps(real(float(eltype(H))))
+
+# exact check first; fall back to a roundoff-level tolerance so
+# floating-point construction noise does not reject a physical H
+function check_hermitian(H, caller)
+    ishermitian(H) && return nothing
+    dev = maximum(abs, H - H')
+    dev <= sqrt(eps_float(H)) * maximum(abs, H) ||
+        throw(ArgumentError("$caller: H must be Hermitian (max |H - H'| = $dev)."))
+    return nothing
+end
+
 """
     normalizeH(H; eps=0.1, fixed_a=0.0, center=false)
 
@@ -36,18 +48,6 @@ Use this for spectra that are not particle-hole symmetric, and pass `b` on to
 `fixed_a != 0` skips the edge estimation and uses the given scale (no shift);
 it is incompatible with `center=true`.
 """
-eps_float(H) = eps(real(float(eltype(H))))
-
-# exact check first; fall back to a roundoff-level tolerance so
-# floating-point construction noise does not reject a physical H
-function check_hermitian(H, caller)
-    ishermitian(H) && return nothing
-    dev = maximum(abs, H - H')
-    dev <= sqrt(eps_float(H)) * maximum(abs, H) ||
-        throw(ArgumentError("$caller: H must be Hermitian (max |H - H'| = $dev)."))
-    return nothing
-end
-
 function normalizeH(H; eps::Float64 = 0.1, fixed_a::Number = 0.0, center::Bool = false)
     check_hermitian(H, "normalizeH")
 

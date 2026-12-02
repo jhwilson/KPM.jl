@@ -110,6 +110,10 @@ end
     include("chern_marker_test.jl")
 end
 
+@testset "public surface (KPM.PUBLIC_NAMES)" begin
+    include("public_surface_test.jl")
+end
+
 @testset "optional CUDA extension migration" begin
     include("optional_cuda_test.jl")
 end

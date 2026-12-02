@@ -207,7 +207,7 @@ BdG radial rescaling with center `b = 0` and
 `a = 2 * radius / (2 - eps)`. `bound=:power` uses the hardened multi-start
 [`spectral_radius`](@ref), which remains a lower estimate protected by
 recurrence guards. `bound=:gershgorin` uses the certified
-[`gershgorin_bound`](@ref) for assembled operators; its potentially larger
+`gershgorin_bound` for assembled operators; its potentially larger
 scale reduces physical resolution at fixed `NC`. A caller-supplied `radius`
 overrides either estimator, for example when a bandwidth bound is known.
 """
@@ -870,7 +870,7 @@ Apply the Fermi operator ``P = f_\\beta(H - E_F)`` to a host vector or
 sharp and accurate when the Jackson-damped resolution
 ``\\Delta E \\approx \\pi\\,a/NC`` sits well inside a spectral gap at `Ef`;
 an eigenvalue exactly at `Ef` takes weight `1/2` (the midpoint convention
-of the package step [`fermiFunctions`](@ref), and what the Chebyshev series
+of the package step `fermiFunctions`, and what the Chebyshev series
 converges to at a jump), so place `Ef` in a gap for projector semantics. At
 finite `beta` the occupation is thermally smoothed and the operator is
 deliberately **not** idempotent — a Fermi–Dirac operator, not a subspace

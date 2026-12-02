@@ -189,19 +189,19 @@ The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
 place arrays to avoid repetitive allocation and GC. They are automatically
 created if not set. However, when using `KPM_2D!` for many times, it
 is beneficial to reuse those arrays.  CONVENTION: args with `ψ` are all
-working space arr. The defaults are allocated as `dt_cplx` (`ComplexF64`)
-arrays on the active device. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
+working space arr. The defaults are `ComplexF64` arrays on the active device, with
+the sizes below. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
 (from [`kpm_2d_blocking`](@ref), or read off the supplied `ψall_l`,
 `JTnHJψr`, or `μblock`).
 
-  - `ψ0r=maybe_on_device_zeros(dt_cplx, NH, NR)`
-  - `Jψ0r=maybe_on_device_zeros(dt_cplx, NH, NR)`
-  - `JTnHJψr=maybe_on_device_zeros(dt_cplx, NH, NR, K_right)`
-  - `ψall_r=maybe_on_device_zeros(dt_cplx, NH, NR, 3)`
-  - `ψ0l=maybe_on_device_zeros(dt_cplx, NH, NR)`
-  - `ψall_l=maybe_on_device_zeros(dt_cplx, NH, NR, K_left)`
-  - `ψw=maybe_on_device_zeros(dt_cplx, NH, NR)`
-  - `μblock=maybe_on_device_zeros(dt_cplx, K_right, K_left)` (may be larger)
+  - `ψ0r`: size `(NH, NR)`
+  - `Jψ0r`: size `(NH, NR)`
+  - `JTnHJψr`: size `(NH, NR, K_right)`
+  - `ψall_r`: size `(NH, NR, 3)`
+  - `ψ0l`: size `(NH, NR)`
+  - `ψall_l`: size `(NH, NR, K_left)`
+  - `ψw`: size `(NH, NR)`
+  - `μblock`: size `(K_right, K_left)` (may be larger)
 """
 function kpm_2d! end
 

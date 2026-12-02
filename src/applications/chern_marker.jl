@@ -34,7 +34,7 @@ than a fixed grid, the coefficients converge to the closed form as
 that does not vanish as `beta` grows. A β·a that underflows to zero gives
 the constant occupation 1/2. At the jump itself the sharp series
 converges to the midpoint value `1/2` — the same convention as the package step
-[`fermiFunctions`](@ref) — so a state with an eigenvalue exactly at `Ef`
+`fermiFunctions` — so a state with an eigenvalue exactly at `Ef`
 receives half occupation. `Ef` must map strictly inside the rescaled
 window, `-1 < x̃_F < 1`: an `Ef` outside the spectrum would make every
 coefficient route a near-constant occupation (`P ≈ 0` or `≈ I`), which is
