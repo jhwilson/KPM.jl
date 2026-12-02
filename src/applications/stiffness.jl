@@ -22,7 +22,11 @@ Build it with [`two_energy_nodes`](@ref). Fields:
 
 `Gamma` depends only on the moments, `NC`, the kernel, and `Np`, and is only
 meaningful on the grid `x` it was contracted on; `P` does not depend on `Np`.
-Treat the arrays as read-only. Everything is stored in double precision.
+Treat the arrays as read-only. Everything is stored in double precision. The
+constructor checks only the array shapes and that `a` and `NH` are positive;
+it cannot check that hand-supplied `Gamma`, `x`, and `P` come from the same
+moments, kernel, `NC`, and grid, and a mismatched set gives a wrong result
+without an error, so build caches with [`two_energy_nodes`](@ref).
 """
 struct TwoEnergyNodes
     Gamma::Matrix{ComplexF64}
@@ -130,7 +134,12 @@ For `eta > 0` it is the node sum
     Pi = (g_J NH / (volume Np^2)) sum_{P,Q} Gamma[P,Q] F(E_P, E_Q),
 
 with `F = (f_P - f_Q) / (omega + E_P - E_Q + i eta)`, at cost `O(Np^2)` and no
-`Np × Np` allocation.
+`Np × Np` allocation. It approaches the continuum (`Np → ∞`) response, and so
+the static value as `eta → 0`, only while the node spacing resolves `eta`
+(roughly `eta ≳ π a / Np`, the spacing at the band centre); for smaller `eta`
+at fixed `Np` it tends to the node sum without its diagonal terms, which
+misses the static result by an amount that falls off only like `1/Np`, so
+lowering `eta` below the spacing does not reproduce the static result.
 
 For `eta == 0`, which requires `omega == 0` and finite `beta`, it is the
 continuum double integral of the kernel-improved polynomial against the Fermi

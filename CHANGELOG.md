@@ -159,3 +159,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   moments, built once and passed to `two_energy_response` to sweep `beta`,
   `eta`, `omega`, or `Ef` at `O(Np^2)` cost per point without an `Np × Np`
   allocation.
+- Documentation that the `eta > 0` node sum of `two_energy_response` reaches
+  the continuum and static limits only while the node spacing resolves `eta`,
+  and that the `TwoEnergyNodes` constructor cannot check hand-supplied arrays
+  for consistency.
