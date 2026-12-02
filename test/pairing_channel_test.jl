@@ -756,7 +756,7 @@ end
         hole_convention = :conjugate,
     )
     snapshots = [deepcopy(op)]
-    scales = Float64[]
+    entries = []
     KPM.bdg_solve!(
         op,
         channels;
@@ -769,37 +769,96 @@ end
         maxiter = 4,
         callback = (op, iter, entry) -> begin
             push!(snapshots, deepcopy(op))
-            push!(scales, entry.a)
+            push!(entries, entry)
         end,
     )
-    @test length(scales) == 4
-    for t in eachindex(scales)
-        before, after = snapshots[t], snapshots[t+1]
-        Hs = KPM.ScaledOperator(KPM.maybe_to_device(before), scales[t], 0.0)
+    @test length(entries) == 4
+    for t in eachindex(entries)
+        before, after, a = snapshots[t], snapshots[t+1], entries[t].a
+        # The scale comes from a power-iteration lower estimate of the radius.
+        radius = maximum(abs, eigvals(Hermitian(Matrix(KPM.bdg_assemble(before)))))
+        @test a * (2 - 0.2) / 2 <= radius * (1 + 1e-12)
+        @test a * (2 - 0.2) / 2 >= radius * (1 - 1e-3)
+        Hs = KPM.ScaledOperator(KPM.maybe_to_device(before), a, 0.0)
         mu_rho, mu_F =
             KPM.bdg_channel_moments(Hs, N, 1:N, directed, NC; batch_size = batch_size)
         n_new, amplitudes_new = KPM.bdg_channel_update(
             mu_rho,
             mu_F,
-            scales[t];
+            a;
             channels = channels,
             directed_bonds = directed,
             beta = beta,
         )
         expected = ComplexF64[]
         actual = ComplexF64[]
+        old_flat = ComplexF64[]
         for (c, channel) in pairs(channels), (b, (i, j)) in pairs(channel.bonds)
             mixed = (1 - mix) * before.D[i, j] + mix * amplitudes_new[c][b]
             push!(expected, mixed, mixed)
             push!(actual, after.D[i, j], after.D[j, i])
+            push!(old_flat, before.D[i, j])
         end
         expected_n = @. (1 - mix) * before.n + mix * n_new
+        expected_res = (
+            norm(reduce(vcat, amplitudes_new) .- old_flat, Inf),
+            norm(n_new .- before.n, Inf),
+        )
         if KPM.whichcore()
             @test actual ≈ expected atol = 1e-10 rtol = 0
             @test after.n ≈ expected_n atol = 1e-10 rtol = 0
+            @test entries[t].res_delta ≈ expected_res[1] atol = 1e-10 rtol = 0
+            @test entries[t].res_n ≈ expected_res[2] atol = 1e-10 rtol = 0
         else
             @test actual == expected
             @test after.n == expected_n
+            @test (entries[t].res_delta, entries[t].res_n) == expected_res
         end
     end
+
+    # Moment storage poisoned between calls, including the slots of the short
+    # last batch and the bond rows a bond-free batch leaves untouched.
+    Hs1 = KPM.ScaledOperator(KPM.maybe_to_device(snapshots[1]), 4.0, 0.0)
+    Hs2 = KPM.ScaledOperator(KPM.maybe_to_device(snapshots[3]), 4.0, 0.0)
+    workspace = KPM._channel_moment_workspace(Hs1, N, 1:N, directed, NC, batch_size)
+    @test size(workspace.short_slots[1], 2) == 3
+    KPM._channel_moments!(workspace, Hs1)
+    for array in (workspace.slots..., workspace.short_slots...)
+        fill!(array, NaN)
+    end
+    foreach(array -> fill!(array, NaN), (workspace.rho_work, workspace.F_work))
+    foreach(array -> fill!(array, NaN), (workspace.mu_rho, workspace.mu_F))
+    mu_rho, mu_F = KPM._channel_moments!(workspace, Hs2)
+    @test mu_F === workspace.mu_F
+    fresh_rho, fresh_F =
+        KPM.bdg_channel_moments(Hs2, N, 1:N, directed, NC; batch_size = batch_size)
+    @test mu_rho == fresh_rho
+    @test mu_F == fresh_F
+end
+
+@testset "channel SCF revalidates mutated channel bonds" begin
+    N = 4
+    h, _ = channel_chain(N)
+    channels = [
+        KPM.PairingChannel([(1, 1)], 1.0, 2.0, :even),
+        KPM.PairingChannel([(2, 2)], 1.0, 2.0, :even),
+    ]
+    op = KPM.BdGOperator(
+        h;
+        mu = 0.1,
+        U = 1.0,
+        n = fill(0.5, N),
+        D = KPM.pairing_matrix(N, channels; amplitude = 0.2 + 0.1im),
+        hole_convention = :conjugate,
+    )
+    @test_throws ArgumentError(
+        "bdg_channel_update: undirected bond (1, 1) is shared by channels 1 and 2",
+    ) KPM.bdg_solve!(
+        op,
+        channels;
+        beta = 4.0,
+        NC = 16,
+        maxiter = 3,
+        callback = (op, iter, entry) -> (channels[2].bonds[1] = (1, 1)),
+    )
 end

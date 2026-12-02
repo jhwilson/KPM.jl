@@ -880,6 +880,11 @@ end
     @test_logs (:warn, r"current=NaN") KPM._warn_restart_differences(p, p, 0.1, NaN)
 end
 
+struct BdGCopyOperator end
+Base.size(::BdGCopyOperator) = (2, 2)
+LinearAlgebra.mul!(y::Matrix{ComplexF64}, ::BdGCopyOperator, x::Matrix{ComplexF64}) =
+    copyto!(y, x)
+
 @testset "SCF iterations reuse moment storage exactly" begin
     # Iterations after the first run through moment storage that earlier
     # iterations and a wider batch used (batches 4, 4, 2); each must equal a
@@ -890,62 +895,133 @@ end
     NC = 64
     mix = 0.4
     batch_size = 4
-    op = KPM.BdGOperator(
+    rescale_eps = 0.2
+    make_op() = KPM.BdGOperator(
         h;
         mu = -0.3,
         U = 1.5 .+ 0.1 .* (1:N),
         n = 0.4 .+ 0.02 .* (1:N),
         Delta = 0.2 .* cis.(0.3 .* (1:N)),
     )
+    op = make_op()
     snapshots = [deepcopy(op)]
-    scales = Float64[]
+    entries = []
     KPM.bdg_solve!(
         op;
         beta = beta,
         NC = NC,
         mix = mix,
         batch_size = batch_size,
+        rescale_eps = rescale_eps,
         tol_delta = 0.0,
         tol_n = 0.0,
         maxiter = 4,
         callback = (op, iter, entry) -> begin
             push!(snapshots, deepcopy(op))
-            push!(scales, entry.a)
+            push!(entries, entry)
         end,
     )
-    @test length(scales) == 4
-    for t in eachindex(scales)
-        before, after = snapshots[t], snapshots[t+1]
-        Hs = KPM.ScaledOperator(KPM.maybe_to_device(before), scales[t], 0.0)
+    @test length(entries) == 4
+    for t in eachindex(entries)
+        before, after, a = snapshots[t], snapshots[t+1], entries[t].a
+        # The scale comes from a power-iteration lower estimate of the radius.
+        radius = maximum(abs, eigvals(Hermitian(Matrix(KPM.bdg_assemble(before)))))
+        @test a * (2 - rescale_eps) / 2 <= radius * (1 + 1e-12)
+        @test a * (2 - rescale_eps) / 2 >= radius * (1 - 1e-3)
+        Hs = KPM.ScaledOperator(KPM.maybe_to_device(before), a, 0.0)
         mu_rho, mu_delta =
             KPM.bdg_site_moments(Hs, N, 1:N, NC; batch_size = batch_size)
         n_new, Delta_new =
-            KPM.bdg_update(mu_rho, mu_delta, scales[t]; U = before.U, beta = beta)
+            KPM.bdg_update(mu_rho, mu_delta, a; U = before.U, beta = beta)
         expected_Delta = @. (1 - mix) * before.Δ + mix * Delta_new
         expected_n = @. (1 - mix) * before.n + mix * n_new
+        expected_res = (norm(Delta_new .- before.Δ, Inf), norm(n_new .- before.n, Inf))
         if KPM.whichcore()
             @test after.Δ ≈ expected_Delta atol = 1e-10 rtol = 0
             @test after.n ≈ expected_n atol = 1e-10 rtol = 0
+            @test entries[t].res_delta ≈ expected_res[1] atol = 1e-10 rtol = 0
+            @test entries[t].res_n ≈ expected_res[2] atol = 1e-10 rtol = 0
         else
             @test after.Δ == expected_Delta
             @test after.n == expected_n
+            @test (entries[t].res_delta, entries[t].res_n) == expected_res
         end
     end
 
-    # The moment workspace serves only the operator type it was built for, so
-    # its arrays cannot end up on a different device than the operator.
-    workspace = KPM._ChannelMomentWorkspace(
-        KPM.ScaledOperator(op, 3.0, 0.0),
-        N,
-        1:N,
-        [(i, i) for i = 1:N],
-        NC,
-        batch_size,
-    )
+    # Short-batch storage after full batches, with every slot, work array and
+    # output poisoned between calls: the next call overwrites all of it.
+    Hs1 = KPM.ScaledOperator(KPM.maybe_to_device(snapshots[1]), 4.0, 0.0)
+    Hs2 = KPM.ScaledOperator(KPM.maybe_to_device(snapshots[3]), 4.0, 0.0)
+    onsite = [(i, i) for i = 1:N]
+    workspace = KPM._channel_moment_workspace(Hs1, N, 1:N, onsite, NC, batch_size)
+    @test size(workspace.short_slots[1], 2) == 2
+    KPM._channel_moments!(workspace, Hs1)
+    for array in (workspace.slots..., workspace.short_slots..., workspace.rho_work)
+        fill!(array, NaN)
+    end
+    fill!(workspace.F_work, NaN)
+    fill!(workspace.mu_rho, NaN)
+    fill!(workspace.mu_F, NaN)
+    mu_rho, mu_F = KPM._channel_moments!(workspace, Hs2)
+    @test mu_rho === workspace.mu_rho
+    fresh_rho, fresh_F = KPM.bdg_site_moments(Hs2, N, 1:N, NC; batch_size = batch_size)
+    @test mu_rho == fresh_rho
+    @test mu_F == fresh_F
+
+    # The workspace serves only the operator type it was built for, so its
+    # arrays cannot end up on a different device than the operator.
     @test_throws MethodError KPM._channel_moments!(
         workspace,
         KPM.ScaledOperator(KPM.bdg_assemble(op), 3.0, 0.0),
     )
+
+    # An operator whose only matrix action is on plain `Matrix` arguments.
+    rho_copy, F_copy = KPM.bdg_channel_moments(BdGCopyOperator(), 1, [1], [(1, 1)], 2)
+    @test rho_copy == reshape([1.0, 1.0], 2, 1)
+    @test F_copy == zeros(ComplexF64, 2, 1)
+
+    # An empty request returns empty tables without touching the operator.
+    rho_empty, F_empty = KPM.bdg_site_moments(nothing, 10^8, Int[], 2)
+    @test size(rho_empty) == (2, 0)
+    @test size(F_empty) == (2, 0)
+end
+
+@testset "SCF evaluates the kernel on every iteration" begin
+    # A kernel is user data: one whose weights change after the first
+    # iteration must act on the second, and a restart from the first
+    # iteration's checkpoint must reproduce the uninterrupted run.
+    h = [0.4 -0.25; -0.25 -0.1]
+    make_op() =
+        KPM.BdGOperator(h; mu = 0.1, U = 1.5, n = [0.45, 0.55], Delta = [0.2, 0.2])
+    w = Ref(1.0)
+    options = (
+        beta = 6.0,
+        NC = 16,
+        mix = 0.4,
+        batch_size = 1,
+        tol_delta = 0.0,
+        tol_n = 0.0,
+        kernel = (m, n) -> w[] * KPM.JacksonKernel(m, n),
+    )
+    op = make_op()
+    KPM.bdg_solve!(
+        op;
+        options...,
+        maxiter = 2,
+        callback = (op, iter, entry) -> (iter == 1 && (w[] = 0.0)),
+    )
+    mktempdir() do dir
+        checkpoint = joinpath(dir, "kernel-checkpoint.bin")
+        w[] = 1.0
+        KPM.bdg_solve!(make_op(); options..., maxiter = 1, checkpoint_path = checkpoint)
+        w[] = 0.0
+        op_restart = make_op()
+        KPM.bdg_solve!(op_restart; options..., maxiter = 1, restart = checkpoint)
+        @test op_restart.Δ == op.Δ
+        @test op_restart.n == op.n
+    end
+    # second-iteration gap with the zeroed weights acting
+    @test op.Δ[1] ≈ 0.1525180401711602 atol = 1e-12 rtol = 0
 end
 
 @testset "bdg_solve! accepts only its two call forms" begin
@@ -967,4 +1043,16 @@ end
     )
     @test op.Δ == make_op().Δ
     @test op.n == make_op().n
+end
+
+@testset "SCF rejects U resized after the first iteration" begin
+    h, _, _ = ring_model(4)
+    op = KPM.BdGOperator(h; mu = 0.1, U = 2.0, n = fill(0.5, 4), Delta = fill(0.2, 4))
+    @test_throws ArgumentError("bdg_update: U has length 1; expected 4") KPM.bdg_solve!(
+        op;
+        beta = 1.0,
+        NC = 16,
+        maxiter = 3,
+        callback = (op, iter, entry) -> resize!(op.U, 1),
+    )
 end

@@ -668,39 +668,28 @@ function bdg_channel_moments(
     batch_size::Integer = 64,
     verbose::Integer = 0,
 )
-    workspace = _ChannelMomentWorkspace(Hs, N, sites, directed_bonds, NC, batch_size)
-    if verbose >= 1 && !isempty(sites)
-        capacity = workspace.capacity
-        println("NC = $(NC), sites = $(length(sites)), batch_size = $(capacity)")
+    extraction = _channel_extraction(N, sites, directed_bonds, NC, batch_size)
+    ns = length(sites)
+    if iszero(ns)
+        return zeros(dt_real, NC, ns), zeros(dt_cplx, NC, length(directed_bonds))
     end
+    workspace = _ChannelMomentWorkspace(
+        Hs,
+        N,
+        sites,
+        extraction,
+        length(directed_bonds),
+        NC,
+        batch_size,
+    )
+    capacity = workspace.capacity
+    verbose >= 1 && println("NC = $(NC), sites = $(ns), batch_size = $(capacity)")
     return _channel_moments!(workspace, Hs)
 end
 
-# Extraction plan and storage of `bdg_channel_moments`, independent of the
-# operator's values, so one workspace serves every SCF iteration. Its arrays
-# live where operators of type `TO` live; `_channel_moments!` accepts only that
-# type, so the residence cannot change under it.
-struct _ChannelMomentWorkspace{TO,TS,TI}
-    capacity::Int
-    batches::Vector{UnitRange{Int}}
-    rho_idx::Vector{TI}
-    bond_idx::Vector{TI}
-    bond_cols::Vector{Vector{Int}}
-    slots::NTuple{2,TS}
-    rho_work::TS
-    F_work::TS
-    mu_rho::Matrix{Float64}
-    mu_F::Matrix{ComplexF64}
-end
-
-function _ChannelMomentWorkspace(
-    Hs,
-    N::Integer,
-    sites::AbstractVector{<:Integer},
-    directed_bonds::Vector{Tuple{Int,Int}},
-    NC::Integer,
-    batch_size::Integer,
-)
+# Validates the arguments of `bdg_channel_moments` and returns, per site
+# column, the `(j, bond_index)` pairs extracted from that column's recurrence.
+function _channel_extraction(N, sites, directed_bonds, NC, batch_size)
     NC >= 2 || throw(ArgumentError("bdg_channel_moments: NC must be at least 2 (got $NC)"))
     batch_size > 0 || throw(
         ArgumentError("bdg_channel_moments: batch_size must be positive (got $batch_size)"),
@@ -729,10 +718,32 @@ function _ChannelMomentWorkspace(
         )
         push!(extraction[site_columns[i]], (j, bond_index))
     end
+    return extraction
+end
 
+# Extraction plan and storage of `bdg_channel_moments` for a nonempty site
+# list, independent of the operator's values, so one workspace serves every
+# SCF iteration. Its arrays live where operators of type `TO` live;
+# `_channel_moments!` accepts only that type. A narrower last batch gets its
+# own slot pair, so the recurrence always acts on plain arrays.
+struct _ChannelMomentWorkspace{TO,TS,TI}
+    capacity::Int
+    batches::Vector{UnitRange{Int}}
+    rho_idx::Vector{TI}
+    bond_idx::Vector{TI}
+    bond_cols::Vector{Vector{Int}}
+    slots::NTuple{2,TS}
+    short_slots::NTuple{2,TS}
+    rho_work::TS
+    F_work::TS
+    mu_rho::Matrix{Float64}
+    mu_F::Matrix{ComplexF64}
+end
+
+function _ChannelMomentWorkspace(Hs, N, sites, extraction, nbonds, NC, batch_size)
     ns = length(sites)
     twoN = 2Int(N)
-    capacity = max(min(Int(batch_size), ns), 1)
+    capacity = min(Int(batch_size), ns)
     batches = [first:min(first + capacity - 1, ns) for first = 1:capacity:ns]
     # Linear indices into a (2N, B) slot: seeds double as density gathers.
     rho_idx_host = [
@@ -747,13 +758,13 @@ function _ChannelMomentWorkspace(
             push!(bond_cols[k], bond_index)
         end
     end
-    max_nb = maximum(length, bond_idx_host; init = 0)
+    max_nb = maximum(length, bond_idx_host)
     rho_idx = map(idx -> to_device_of(Hs, idx), rho_idx_host)
     bond_idx = map(idx -> to_device_of(Hs, idx), bond_idx_host)
-    slots = (
-        device_zeros_of(Hs, dt_cplx, twoN, capacity),
-        device_zeros_of(Hs, dt_cplx, twoN, capacity),
-    )
+    slot_pair(B) =
+        (device_zeros_of(Hs, dt_cplx, twoN, B), device_zeros_of(Hs, dt_cplx, twoN, B))
+    slots = slot_pair(capacity)
+    B_last = length(last(batches))
     return _ChannelMomentWorkspace{typeof(Hs),typeof(slots[1]),eltype(rho_idx)}(
         capacity,
         batches,
@@ -761,12 +772,24 @@ function _ChannelMomentWorkspace(
         bond_idx,
         bond_cols,
         slots,
+        B_last == capacity ? slots : slot_pair(B_last),
         device_zeros_of(Hs, dt_cplx, capacity, NC),
         device_zeros_of(Hs, dt_cplx, max_nb, NC),
         zeros(dt_real, NC, ns),
-        zeros(dt_cplx, NC, length(directed_bonds)),
+        zeros(dt_cplx, NC, nbonds),
     )
 end
+
+_channel_moment_workspace(Hs, N, sites, directed_bonds, NC, batch_size) =
+    _ChannelMomentWorkspace(
+        Hs,
+        N,
+        sites,
+        _channel_extraction(N, sites, directed_bonds, NC, batch_size),
+        length(directed_bonds),
+        NC,
+        batch_size,
+    )
 
 # `work[r, m] = slot[idx[r]]`. Device arrays keep the indexed gather; the host
 # method avoids its temporary.
@@ -775,12 +798,7 @@ function _gather_column!(work, m, slot, idx)
     return nothing
 end
 
-function _gather_column!(
-    work::Matrix,
-    m::Integer,
-    slot::SubArray{<:Any,2,<:Matrix},
-    idx::Vector{Int},
-)
+function _gather_column!(work::Matrix, m::Integer, slot::Matrix, idx::Vector{Int})
     @inbounds for r in eachindex(idx)
         work[r, m] = slot[idx[r]]
     end
@@ -793,9 +811,7 @@ function _channel_moments!(workspace::_ChannelMomentWorkspace{TO}, Hs::TO) where
     NC = size(workspace.rho_work, 2)
     for (k, batch) in pairs(workspace.batches)
         B = length(batch)
-        # A short last batch uses the leading columns of the slots; the leading
-        # dimension stays 2N, so the linear gather indices remain valid.
-        psi_slots = (view(workspace.slots[1], :, 1:B), view(workspace.slots[2], :, 1:B))
+        psi_slots = B == workspace.capacity ? workspace.slots : workspace.short_slots
         foreach(slot -> fill!(slot, zero(dt_cplx)), psi_slots)
         rho_idx = workspace.rho_idx[k]
         bond_idx = workspace.bond_idx[k]
@@ -828,11 +844,12 @@ function _channel_moments!(workspace::_ChannelMomentWorkspace{TO}, Hs::TO) where
             ipp = 3 - ipp
         end
 
+        # Only the active rows cross to the host.
         workspace.mu_rho[:, batch] .=
-            real.(transpose(view(maybe_to_host(rho_work), 1:B, :)))
+            real.(transpose(maybe_to_host(view(rho_work, 1:B, :))))
         nb == 0 || (
             workspace.mu_F[:, workspace.bond_cols[k]] .=
-                conj.(transpose(view(maybe_to_host(F_work), 1:nb, :)))
+                conj.(transpose(maybe_to_host(view(F_work, 1:nb, :))))
         )
     end
     return workspace.mu_rho, workspace.mu_F
@@ -926,47 +943,55 @@ function bdg_update(
     kernel = JacksonKernel,
     Np::Integer = 2 * size(mu_rho, 1),
 )
-    size(mu_rho) == size(mu_delta) || throw(
-        ArgumentError(
-            "bdg_update: mu_rho and mu_delta must have the same size (got $(size(mu_rho)) and $(size(mu_delta)))",
-        ),
-    )
-    NC, ns = size(mu_rho)
-    length(U) == ns ||
-        throw(ArgumentError("bdg_update: U has length $(length(U)); expected $ns"))
-    beta > 0 || throw(ArgumentError("bdg_update: beta must be positive (got $beta)"))
-    a > 0 || throw(ArgumentError("bdg_update: a must be positive (got $a)"))
-    Np > 0 || throw(ArgumentError("bdg_update: Np must be positive (got $Np)"))
-    quadrature = _bdg_quadrature(kernel, NC, Np)
+    _check_bdg_update(mu_rho, mu_delta, a, U, beta, Np)
+    NC = size(mu_rho, 1)
+    gh = _kernel_weights(kernel, NC)
     return _bdg_update(
         mu_rho,
         mu_delta,
         a,
-        quadrature;
+        gh,
+        _chebyshev_table(NC, Np);
         U = U,
         beta = beta,
         g_rho = g_rho,
     )
 end
 
-# Kernel-dressed Chebyshev weights `gh`, Gauss-Chebyshev nodes and the NC × Np
-# table `C[m, k] = T_{m-1}(nodes[k])`: everything in the field update that
-# depends on neither the moments nor `a`.
-function _bdg_quadrature(kernel, NC::Integer, Np::Integer)
-    gh = kernel.(0:(NC-1), NC) .* hn.(0:(NC-1))
+function _check_bdg_update(mu_rho, mu_delta, a, U, beta, Np)
+    size(mu_rho) == size(mu_delta) || throw(
+        ArgumentError(
+            "bdg_update: mu_rho and mu_delta must have the same size (got $(size(mu_rho)) and $(size(mu_delta)))",
+        ),
+    )
+    ns = size(mu_rho, 2)
+    length(U) == ns ||
+        throw(ArgumentError("bdg_update: U has length $(length(U)); expected $ns"))
+    beta > 0 || throw(ArgumentError("bdg_update: beta must be positive (got $beta)"))
+    a > 0 || throw(ArgumentError("bdg_update: a must be positive (got $a)"))
+    Np > 0 || throw(ArgumentError("bdg_update: Np must be positive (got $Np)"))
+    return nothing
+end
+
+# A kernel is user data and may change between calls, so its weights are
+# evaluated on every update.
+_kernel_weights(kernel, NC) = kernel.(0:(NC-1), NC) .* hn.(0:(NC-1))
+
+# Gauss-Chebyshev nodes and `C[m, k] = T_{m-1}(nodes[k])`, which depend on NC
+# and Np only.
+function _chebyshev_table(NC::Integer, Np::Integer)
     nodes, _ = gausschebyshevt(Np)
     C = cos.((0:(NC-1)) .* acos.(nodes'))
-    return (gh = gh, nodes = nodes, C = C, Np = Np)
+    return (nodes = nodes, C = C, Np = Np)
 end
 
-function _fermi_integrated(quadrature, a, beta)
-    wf = fermiFunctions(0.0, Float64(beta)).(a .* quadrature.nodes) ./ quadrature.Np
-    return quadrature.C * wf
+function _fermi_integrated(table, a, beta)
+    wf = fermiFunctions(0.0, Float64(beta)).(a .* table.nodes) ./ table.Np
+    return table.C * wf
 end
 
-function _bdg_update(mu_rho, mu_delta, a, quadrature; U, beta, g_rho)
-    gh = quadrature.gh
-    integrated = _fermi_integrated(quadrature, a, beta)
+function _bdg_update(mu_rho, mu_delta, a, gh, table; U, beta, g_rho)
+    integrated = _fermi_integrated(table, a, beta)
     n_new = g_rho .* real.(transpose(gh .* mu_rho) * integrated)
     Delta_new = -collect(Float64, U) .* (transpose(gh .* mu_delta) * integrated)
     return collect(Float64, n_new), collect(ComplexF64, Delta_new)
@@ -993,6 +1018,25 @@ function bdg_channel_update(
     kernel = JacksonKernel,
     Np::Integer = 2 * size(mu_rho, 1),
 )
+    _check_bdg_channel_update(mu_rho, mu_F, a, directed_bonds, beta, Np)
+    _validate_channel_ownership(channels, "bdg_channel_update")
+    directed_index = _directed_bond_index(channels, directed_bonds)
+    NC = size(mu_rho, 1)
+    gh = _kernel_weights(kernel, NC)
+    return _bdg_channel_update(
+        mu_rho,
+        mu_F,
+        a,
+        gh,
+        _chebyshev_table(NC, Np),
+        channels,
+        directed_index;
+        beta = beta,
+        g_rho = g_rho,
+    )
+end
+
+function _check_bdg_channel_update(mu_rho, mu_F, a, directed_bonds, beta, Np)
     size(mu_rho, 1) == size(mu_F, 1) || throw(
         ArgumentError(
             "bdg_channel_update: mu_rho and mu_F must have the same number of rows (got $(size(mu_rho, 1)) and $(size(mu_F, 1)))",
@@ -1007,18 +1051,7 @@ function bdg_channel_update(
         throw(ArgumentError("bdg_channel_update: beta must be positive (got $beta)"))
     a > 0 || throw(ArgumentError("bdg_channel_update: a must be positive (got $a)"))
     Np > 0 || throw(ArgumentError("bdg_channel_update: Np must be positive (got $Np)"))
-    _validate_channel_ownership(channels, "bdg_channel_update")
-    directed_index = _directed_bond_index(channels, directed_bonds)
-    return _bdg_channel_update(
-        mu_rho,
-        mu_F,
-        a,
-        _bdg_quadrature(kernel, size(mu_rho, 1), Np),
-        channels,
-        directed_index;
-        beta = beta,
-        g_rho = g_rho,
-    )
+    return nothing
 end
 
 function _directed_bond_index(channels, directed_bonds)
@@ -1042,14 +1075,14 @@ function _bdg_channel_update(
     mu_rho,
     mu_F,
     a,
-    quadrature,
+    gh,
+    table,
     channels,
     directed_index;
     beta,
     g_rho,
 )
-    gh = quadrature.gh
-    integrated = _fermi_integrated(quadrature, a, beta)
+    integrated = _fermi_integrated(table, a, beta)
     n_new = g_rho .* real.(transpose(gh .* mu_rho) * integrated)
     F = transpose(gh .* mu_F) * integrated
 
@@ -1468,8 +1501,9 @@ function _bdg_scf_driver!(
             # In translation-invariant problems an exact prior power vector
             # can remain a nonextremal eigenvector as the fields change.
             # A deterministic perturbation retains the warm start while
-            # restoring overlap with every eigenspace; using `iter` preserves
-            # checkpoint/restart bitwise reproducibility.
+            # restoring overlap with every eigenspace; using `iter` keeps the
+            # fields and residuals of a restarted linear-mixing run with
+            # unchanged inputs bitwise equal to the uninterrupted run.
             if v_power !== nothing
                 v_power .+= 0.1 .* randn(Xoshiro(iter), ComplexF64, length(v_power))
             end
@@ -1613,6 +1647,10 @@ function _channel_directed_bonds(channels::Vector{PairingChannel})
 end
 
 _flatten_amplitudes(amplitudes) = reduce(vcat, amplitudes; init = ComplexF64[])
+
+_same_bonds(channels, bonds) =
+    length(channels) == length(bonds) &&
+    all(c -> channels[c].bonds == bonds[c], eachindex(channels))
 
 """
     bdg_solve!(op; beta, NC=512, g_rho=2.0, mix=0.1, tol_delta=1e-6,
@@ -1869,23 +1907,33 @@ function _scf_model(
         return nothing
     end
 
-    # Built on the first update, from the operator it runs on (which fixes
-    # where the storage lives), then reused for the rest of the solve,
-    # target-filling evaluations included.
+    # The moment workspace is built on the first update, from the operator it
+    # runs on (which fixes where the storage lives), and the Chebyshev table
+    # after the first update's checks, as `bdg_update` orders them. Both are
+    # reused for the rest of the solve, target-filling evaluations included.
     onsite_bonds = [(i, i) for i = 1:op.N]
-    workspace = quadrature = nothing
+    workspace = table = nothing
     function compute_update(Hs, a)
-        if workspace === nothing
-            workspace =
-                _ChannelMomentWorkspace(Hs, op.N, 1:op.N, onsite_bonds, NC, batch_size)
-            quadrature = _bdg_quadrature(kernel, NC, Np)
-        end
+        workspace === nothing && (
+            workspace = _channel_moment_workspace(
+                Hs,
+                op.N,
+                1:op.N,
+                onsite_bonds,
+                NC,
+                batch_size,
+            )
+        )
         mu_rho, mu_delta = _channel_moments!(workspace, Hs)
+        _check_bdg_update(mu_rho, mu_delta, a, op.U, beta, Np)
+        gh = _kernel_weights(kernel, NC)
+        table === nothing && (table = _chebyshev_table(NC, Np))
         return _bdg_update(
             mu_rho,
             mu_delta,
             a,
-            quadrature;
+            gh,
+            table;
             U = op.U,
             beta = beta,
             g_rho = g_rho,
@@ -1942,6 +1990,7 @@ function _scf_model(
     checkpoint_path,
 )
     directed_bonds = _channel_directed_bonds(channels)
+    bonds_snapshot = [copy(channel.bonds) for channel in channels]
     directed_index = _directed_bond_index(channels, directed_bonds)
     amplitudes = _read_channel_amplitudes(op, structure)
     namplitudes = sum(length, amplitudes)
@@ -1973,10 +2022,10 @@ function _scf_model(
         update_density && (@views op.n .= x[(2namplitudes+1):(2namplitudes+op.N)])
         return nothing
     end
-    workspace = quadrature = nothing
+    workspace = table = nothing
     function compute_update(Hs, a)
-        if workspace === nothing
-            workspace = _ChannelMomentWorkspace(
+        workspace === nothing && (
+            workspace = _channel_moment_workspace(
                 Hs,
                 op.N,
                 1:op.N,
@@ -1984,16 +2033,27 @@ function _scf_model(
                 NC,
                 batch_size,
             )
-            quadrature = _bdg_quadrature(kernel, NC, Np)
-        end
+        )
         mu_rho, mu_F = _channel_moments!(workspace, Hs)
+        _check_bdg_channel_update(mu_rho, mu_F, a, directed_bonds, beta, Np)
+        # The cached index is valid while the channel bonds are the ones it was
+        # built from; otherwise validate and index them as `bdg_channel_update`.
+        index = if _same_bonds(channels, bonds_snapshot)
+            directed_index
+        else
+            _validate_channel_ownership(channels, "bdg_channel_update")
+            _directed_bond_index(channels, directed_bonds)
+        end
+        gh = _kernel_weights(kernel, NC)
+        table === nothing && (table = _chebyshev_table(NC, Np))
         return _bdg_channel_update(
             mu_rho,
             mu_F,
             a,
-            quadrature,
+            gh,
+            table,
             channels,
-            directed_index;
+            index;
             beta = beta,
             g_rho = g_rho,
         )
