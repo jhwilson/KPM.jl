@@ -12,7 +12,7 @@ using FastGaussQuadrature
 
 Chebyshev coefficients of the occupation ``f_\\beta(H - E_F)`` as a function
 of the rescaled `H_norm = (H - b I)/a`, fully formed for verbatim
-`chebyshev_action!` consumption: the ``(2 - \\delta_{n0})`` weights
+[`chebyshev_action!`](@ref) consumption: the ``(2 - \\delta_{n0})`` weights
 and the damping `kernel` are already folded in. The Fermi-projector action
 ``P|v\\rangle`` *is* `chebyshev_action(H_norm, v, fermi_coefficients(...))`
 — there is no separate raw projector routine (same layering as `evolve`).

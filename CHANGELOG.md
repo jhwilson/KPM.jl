@@ -151,8 +151,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`maybe_to_device`, `maybe_to_host`, `maybe_on_device_zeros`,
   `maybe_on_device_rand`), `ldos_mu`, `wrapAdd`, `isNotBoundary`,
   `timestamp`, `fermiFunctions`, `seebeck_solve`, `evolution_coefficients`,
-  `evolution_tail` and `green_coefficients!`. `chebyshev_action!` stays
-  internal, as the roadmap describes it.
+  `evolution_tail` and `green_coefficients!`.
+- `chebyshev_action` and `chebyshev_action!` are public: the general
+  `f(H)` applied to a block of vectors from caller-supplied Chebyshev
+  coefficients. The `slots` keyword is provisional.
 - `KuboBastinResponse` (`kubo_bastin_response`) and `TransportResponse`
   (`transport_response`): a conductivity moment table reduced once to the
   Fourier or Chebyshev coefficients of its node contraction, for sweeps of

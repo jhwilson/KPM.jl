@@ -817,7 +817,7 @@ memory; loop over scalar calls instead if that is the binding constraint).
 For plain dense/sparse `h.H` the recurrence runs on the active device;
 operators without device-transfer methods (e.g. `Hermitian`/`Symmetric`
 wrappers) stay on the host, workspaces following the operator. Propagation
-is rejected by the relative stability guard of `chebyshev_action!`
+is rejected by the relative stability guard of [`chebyshev_action!`](@ref)
 when the recurrence grows unstably in the propagated states (a symptom of a
 rescaled spectrum outside the Chebyshev domain; the guard sees only the
 probe subspace).
@@ -876,7 +876,7 @@ finite `beta` the occupation is thermally smoothed and the operator is
 deliberately **not** idempotent — a Fermi–Dirac operator, not a subspace
 projector. Coefficients come from [`fermi_coefficients`](@ref) (see there
 for the required-`NC` policy and kernel choice), the action from
-`chebyshev_action!`, which also supplies the recurrence stability
+[`chebyshev_action!`](@ref), which also supplies the recurrence stability
 guard and device residence: the recurrence runs on the active device for
 plain dense/sparse `h.H`.
 """

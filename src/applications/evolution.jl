@@ -91,7 +91,7 @@ Chebyshev coefficient table for ``e^{-iHt}`` with ``H = a H_{\\rm norm} + bI``:
 
     C[n, k] = e^{-i b t_k} (2 - δ_{n1}) (-i)^{n-1} J_{n-1}(a t_k)
 
-ready for `chebyshev_action!` (rows multiply ``T_0 … T_{NC-1}``; the
+ready for [`chebyshev_action!`](@ref) (rows multiply ``T_0 … T_{NC-1}``; the
 ``(2 - δ_{n0})`` weight and the center-shift phase are already folded in).
 The Bessel argument keeps the sign of `t`: ``J_n(-z) = (-1)^n J_n(z)``
 combines with ``(-i)^n`` to the complex conjugate, so reverse propagation
@@ -146,7 +146,7 @@ end
 
 Raw propagation path: fill `out[:, :, k]` with
 ``e^{-i(a H_{\\rm norm} + bI) t_k}`` `psi0` for every `t_k` in `ts`, sharing
-one Chebyshev recurrence across all times (`chebyshev_action!` with
+one Chebyshev recurrence across all times ([`chebyshev_action!`](@ref) with
 the `evolution_coefficients` table). `H_norm` must already be
 rescaled and resident where the caller wants the recurrence to run; `out`
 must follow its residence. Prefer the typed [`evolve`](@ref) front end.

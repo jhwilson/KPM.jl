@@ -40,7 +40,7 @@ the filtered interior eigensolver.**
 
 ## Shared prerequisite: a general matrix-function action
 
-**Delivered** as the internal primitive `KPM.chebyshev_action!` (with an
+**Delivered** as `KPM.chebyshev_action!`, now part of the public API (with an
 allocating `chebyshev_action` form): coefficient-verbatim accumulation over
 the two-slot recurrence for one probe block and `K` coefficient columns,
 residence-following workspaces, and a relative-growth stability guard;
@@ -70,9 +70,10 @@ layer:
   state itself carries no reusable metadata — `RescaledHamiltonian` holds it
   on the input side).
 
-This should be an internal primitive first. Public APIs should describe the
-physical operation (Green function, projector, evolution, filter), not expose a
-second competing KPM core.
+It began as an internal primitive and is now public: it is the only route to
+a general `f(H)` applied to vectors. Front ends for a named physical operation
+(Green function, projector, evolution, filter) remain the preferred interface
+where one exists.
 
 ## 1. Topological properties from local Chern markers
 

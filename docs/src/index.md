@@ -545,11 +545,12 @@ Key properties, pinned by the test suite against dense `exp(-iHt)`:
   of a rescaled spectrum outside the Chebyshev domain. The guard watches the
   propagated probe subspace, not the full spectrum.
 
-The evolution front end is built on the internal coefficient-accumulating
+The evolution front end is built on the coefficient-accumulating
 matrix-function action ``f(H)|V\rangle = \sum_n c_n T_n(H_{\mathrm{norm}})|V\rangle``
-(`KPM.chebyshev_action!`), shared with the Fermi projector below and
-forthcoming filter applications; public APIs expose the physical operation,
-not the accumulator.
+(`KPM.chebyshev_action!`), shared with the Fermi projector below. It is
+public: use it directly for any `f(H)` applied to vectors that has no
+dedicated front end, supplying fully formed Chebyshev coefficients (the
+action applies no kernel and no ``(2 - \delta_{n0})`` factor).
 
 ```@docs; canonical=false
 evolve
@@ -730,6 +731,10 @@ change without notice.
 - DOS / LDOS / Green functions:
   - `dos`, `dos0`
   - `greens`, `ldos`, `spectral_function` (raw moments and `GreenMoments`)
+
+- Matrix-function action:
+  - `chebyshev_action`, `chebyshev_action!` (`f(H)` applied to a block of
+    vectors from caller-supplied Chebyshev coefficients)
 
 - Unitary evolution:
   - `evolve`, `evolve!` (typed; adaptive `NC` via `evolution_order`)

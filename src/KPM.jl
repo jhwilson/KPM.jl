@@ -54,8 +54,8 @@ const PUBLIC_NAMES = (
     # thermoelectric response
     :thermoelectric, :ThermoelectricResult, :transport_response, :TransportResponse,
     :transport_distribution, :transport_integrals, :seebeck_uVK, :fermi_window,
-    # Fermi projector
-    :fermi_coefficients, :fermi_projector,
+    # matrix-function action and Fermi projector
+    :chebyshev_action, Symbol("chebyshev_action!"), :fermi_coefficients, :fermi_projector,
     # Chern markers and evolution
     :chern_marker, :chern_marker_average, :chern_marker_region, :evolve, Symbol("evolve!"),
     :evolution_order,
