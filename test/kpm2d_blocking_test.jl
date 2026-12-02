@@ -173,9 +173,30 @@ end
     ψr = KPM.random_phase_vectors(rng, NH, NR)
     ψl2 = KPM.random_phase_vectors(rng, NH, NR)
     μ = zeros(ComplexF64, NC, NC)
-    for name in (:ψ0r, :Jψ0r, :JTnHJψr, :ψall_r, :ψ0l, :ψall_l, :ψw, :μblock)
-        kw = NamedTuple{(name,)}((zeros(ComplexF64, NH, NR, 4),))
-        @test_throws MethodError KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl, ψr; kw...)
+    # Each former keyword with a buffer the old method would have accepted at
+    # this blocking; the call must fail on the keyword itself, not later.
+    K_left, K_right = 4, 3
+    legacy = (
+        ψ0r = zeros(ComplexF64, NH, NR),
+        Jψ0r = zeros(ComplexF64, NH, NR),
+        JTnHJψr = zeros(ComplexF64, NH, NR, K_right),
+        ψall_r = zeros(ComplexF64, NH, NR, 3),
+        ψ0l = zeros(ComplexF64, NH, NR),
+        ψall_l = zeros(ComplexF64, NH, NR, K_left),
+        ψw = zeros(ComplexF64, NH, NR),
+        μblock = zeros(ComplexF64, K_right, K_left),
+    )
+    for name in keys(legacy)
+        kw = NamedTuple{(name,)}((legacy[name],))
+        err = try
+            KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl, ψr;
+                arr_size = K_left, right_block = K_right, kw...)
+            nothing
+        catch e
+            e
+        end
+        @test err isa MethodError && err.f === Core.kwcall && haskey(err.args[1], name)
+        @test occursin("unsupported keyword argument \"$name\"", sprint(showerror, err))
     end
     # NC = 1 and a wrong probe size throw before the output is touched.
     sentinel = complex(7.0, -7.0)
