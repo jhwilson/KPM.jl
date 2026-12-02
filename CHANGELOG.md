@@ -56,6 +56,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `arr_size ≥ NC` the left Chebyshev states are computed once instead of once
   per outer order. `kpm_3d!` rejects an output smaller than `NC × NC × NC`
   before writing to it.
+- `kpm_2d!` no longer accepts the workspace array keywords `ψ0r`, `Jψ0r`,
+  `JTnHJψr`, `ψall_r`, `ψ0l`, `ψall_l`, `ψw` and `μblock`; passing one is a
+  `MethodError`. The workspace is always allocated from the blocking that
+  `arr_size`, `right_block` and `workspace_bytes` resolve to. The output is
+  zeroed only after the blocking and the probe sizes have been checked.
 - `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
   `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
   bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when

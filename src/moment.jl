@@ -185,23 +185,6 @@ The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
     multiple of themselves; an antiunitary particle-hole symmetry does not by
     itself make the odd entries vanish.
 
-**working spaces KWARGS**: The following keyword args are simply providing working
-place arrays to avoid repetitive allocation and GC. They are automatically
-created if not set. However, when using `KPM_2D!` for many times, it
-is beneficial to reuse those arrays.  CONVENTION: args with `ψ` are all
-working space arr. The defaults are `ComplexF64` arrays on the active device, with
-the sizes below. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
-(from [`kpm_2d_blocking`](@ref), or read off the supplied `ψall_l`,
-`JTnHJψr`, or `μblock`).
-
-  - `ψ0r`: size `(NH, NR)`
-  - `Jψ0r`: size `(NH, NR)`
-  - `JTnHJψr`: size `(NH, NR, K_right)`
-  - `ψall_r`: size `(NH, NR, 3)`
-  - `ψ0l`: size `(NH, NR)`
-  - `ψall_l`: size `(NH, NR, K_left)`
-  - `ψw`: size `(NH, NR)`
-  - `μblock`: size `(K_right, K_left)` (may be larger)
 """
 function kpm_2d! end
 
@@ -927,100 +910,88 @@ function kpm_2d!(
     verbose = 0,
     mn_sym = false,
     moment_parity = :NONE,
-    # workspace kwargs
-    ψ0r = nothing,
-    Jψ0r = nothing,
-    JTnHJψr = nothing,
-    ψall_r = nothing,
-    ψ0l = nothing,
-    ψall_l = nothing,
-    ψw = nothing,
-    μblock = nothing,
 )
     if !(moment_parity in (:NONE, :ODD, :EVEN))
         throw(ArgumentError("moment_parity=$(moment_parity) not understood."))
     end
-    fill!(μ, 0)
-
-    block_workspaces_supplied =
-        ψall_l !== nothing || JTnHJψr !== nothing || μblock !== nothing
-    if block_workspaces_supplied
-        K_left = if ψall_l !== nothing
-            ndims(ψall_l) == 3 || throw(ArgumentError("ψall_l must be three-dimensional"))
-            size(ψall_l, 3)
-        elseif μblock !== nothing
-            size(μblock, 2)
-        elseif arr_size isa Integer
-            Int(arr_size)
-        else
-            throw(ArgumentError("supplied block workspaces must determine arr_size"))
-        end
-        K_right = if JTnHJψr !== nothing
-            ndims(JTnHJψr) == 3 ||
-                throw(ArgumentError("JTnHJψr must be three-dimensional"))
-            size(JTnHJψr, 3)
-        elseif μblock !== nothing
-            size(μblock, 1)
-        elseif right_block isa Integer
-            Int(right_block)
-        else
-            throw(ArgumentError("supplied block workspaces must determine right_block"))
-        end
-    else
-        blocking = kpm_2d_blocking(
-            NH,
-            NR,
-            NC;
-            workspace_bytes = workspace_bytes,
-            arr_size = arr_size,
-            right_block = right_block,
-        )
-        K_left = blocking.arr_size
-        K_right = blocking.right_block
-    end
-    K_left >= 2 || throw(ArgumentError("ψall_l must have at least two slots"))
-    K_right >= 1 || throw(ArgumentError("JTnHJψr must have at least one slot"))
-
-    ψ0r === nothing && (ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR))
-    Jψ0r === nothing && (Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR))
-    JTnHJψr === nothing &&
-        (JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right))
-    ψall_r === nothing && (ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3))
-    ψ0l === nothing && (ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR))
-    ψall_l === nothing &&
-        (ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left))
-    ψw === nothing && (ψw = maybe_on_device_zeros(dt_cplx, NH, NR))
-    μblock === nothing && (μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left))
-
-    size(JTnHJψr) == (NH, NR, K_right) ||
-        throw(ArgumentError("JTnHJψr workspace has incompatible size"))
-    size(ψall_l) == (NH, NR, K_left) ||
-        throw(ArgumentError("ψall_l workspace has incompatible size"))
-    size(μblock, 1) >= K_right && size(μblock, 2) >= K_left ||
-        throw(ArgumentError("μblock workspace must be at least ($K_right, $K_left)"))
-
-    footprint = (K_left + K_right + 7) * NH * NR * sizeof(dt_cplx) +
-                K_left * K_right * sizeof(dt_cplx)
-    verbose >= 1 && println(
-        "kpm_2d blocking: arr_size=$K_left, right_block=$K_right, workspace=$footprint bytes",
+    blocking = kpm_2d_blocking(
+        NH,
+        NR,
+        NC;
+        workspace_bytes = workspace_bytes,
+        arr_size = arr_size,
+        right_block = right_block,
     )
-
-    # Function barrier: the workspace kwargs default to `nothing` and are
-    # reassigned above, so their types are unions here; the blocked loop
-    # must see concrete array types or every moment write boxes.
-    return _kpm_2d_blocked!(H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock)
+    ws = _kpm2d_workspace(NH, NR, blocking.arr_size, blocking.right_block)
+    # Function barrier: the workspace is allocated through the run-time device
+    # dispatch, so its array types are not known here; the blocked loop must
+    # see concrete array types or every moment write boxes.
+    return _kpm_2d_blocked!(
+        H,
+        Jα,
+        Jβ,
+        NC,
+        NR,
+        NH,
+        μ,
+        psi_in_l,
+        psi_in_r,
+        ws,
+        mn_sym,
+        moment_parity,
+        verbose,
+    )
 end
 
-# `left_ready`: ψall_l already holds T_0..T_{NC-1}(H) ψl from an earlier call
-# with the same H and ψl. Valid only for K_left ≥ NC (one left tile, no wrap).
+# Workspace of `_kpm_2d_blocked!` for a resolved blocking, on the active
+# device. Its size is the footprint `kpm_2d_blocking` reports.
+function _kpm2d_workspace(NH::Integer, NR::Integer, K_left::Integer, K_right::Integer)
+    return (
+        ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
+        Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
+        JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right),
+        ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3),
+        ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR),
+        ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left),
+        ψw = maybe_on_device_zeros(dt_cplx, NH, NR),
+        μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left),
+    )
+end
+
+# Zeroes μ, then fills μ[1:NC, 1:NC]. `ws` comes from `_kpm2d_workspace` and
+# may be reused across calls. `left_ready`: ws.ψall_l already holds
+# T_0..T_{NC-1}(H) ψl from an earlier call with the same H and ψl. Valid only
+# for K_left ≥ NC (one left tile, no wrap).
 function _kpm_2d_blocked!(
-    H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock,
+    H,
+    Jα,
+    Jβ,
+    NC,
+    NR,
+    NH,
+    μ,
+    psi_in_l,
+    psi_in_r,
+    ws,
+    mn_sym,
+    moment_parity,
+    verbose,
     left_ready = false,
 )
+    (; ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock) = ws
+    K_left = size(ψall_l, 3)
+    K_right = size(JTnHJψr, 3)
     @assert !left_ready || K_left >= NC
     # do not enforce normalization
     @assert (size(psi_in_r) == (NH, NR)) "`psi_in_r` has size $(size(psi_in_r)) but expecting $(NH), $(NR)"
     @assert (size(psi_in_l) == (NH, NR)) "`psi_in_l` has size $(size(psi_in_l)) but expecting $(NH), $(NR)"
+    if verbose >= 1
+        footprint = sum(length, ws) * sizeof(dt_cplx)
+        println(
+            "kpm_2d blocking: arr_size=$K_left, right_block=$K_right, workspace=$footprint bytes",
+        )
+    end
+    fill!(μ, 0)
     ψ0r .= maybe_to_device(psi_in_r)
     ψ0l .= maybe_to_device(psi_in_l)
 
@@ -1177,14 +1148,7 @@ function kpm_3d!(
 
     ψ0r .= maybe_to_device(psi_in_r)
     ψ0l .= maybe_to_device(psi_in_l)
-    sub_ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right)
-    sub_ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3)
-    sub_ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left)
-    sub_ψw = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left)
+    ws = _kpm2d_workspace(NH, NR, K_left, K_right)
 
     H = maybe_to_device(H, dt_cplx)
     Jα = maybe_to_device(Jα, dt_cplx)
@@ -1205,8 +1169,6 @@ function kpm_3d!(
         else
             chebyshev_iter_single(H, ψall_r, r_ipp(p), r_ip(p), r_i(p))
         end
-        μ_p = view(μ, :, :, p)
-        fill!(μ_p, 0)
         _kpm_2d_blocked!(
             H,
             Jγ,
@@ -1214,22 +1176,13 @@ function kpm_3d!(
             NC,
             NR,
             NH,
-            μ_p,
+            view(μ, :, :, p),
             ψ0l, # psi_in_l
             ψall_r_views[r_i(p)], # psi_in_r
-            K_left,
-            K_right,
+            ws,
             false, # mn_sym
             :NONE, # moment_parity
             0, # verbose
-            sub_ψ0r,
-            sub_Jψ0r,
-            sub_JTnHJψr,
-            sub_ψall_r,
-            sub_ψ0l,
-            sub_ψall_l,
-            sub_ψw,
-            sub_μblock,
             reuse_left && p > 1,
         )
     end

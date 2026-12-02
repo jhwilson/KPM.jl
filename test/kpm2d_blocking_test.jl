@@ -57,19 +57,6 @@ function _kpm3d_dense_reference(H, Jα, Jβ, Jγ, ψl, ψr, NC)
     return μ
 end
 
-function _kpm2d_workspaces(NH, NR, K_left, K_right)
-    return (
-        ψ0r = zeros(ComplexF64, NH, NR),
-        Jψ0r = zeros(ComplexF64, NH, NR),
-        JTnHJψr = zeros(ComplexF64, NH, NR, K_right),
-        ψall_r = zeros(ComplexF64, NH, NR, 3),
-        ψ0l = zeros(ComplexF64, NH, NR),
-        ψall_l = zeros(ComplexF64, NH, NR, K_left),
-        ψw = zeros(ComplexF64, NH, NR),
-        μblock = zeros(ComplexF64, K_right, K_left),
-    )
-end
-
 @testset "blocked GEMM vs independent dense reference" begin
     rng = Xoshiro(801)
     NH, NR = 36, 3
@@ -149,6 +136,52 @@ end
     )
     @test explicit.arr_size == 27
     @test explicit.right_block == 9
+
+    # The reported footprint is what the workspace allocates and what
+    # verbose prints.
+    for (K_left, K_right) in ((2, 1), (18, 4), (27, 9), (NC, 16))
+        bytes = KPM.kpm_2d_blocking(NH, NR, NC; arr_size = K_left, right_block = K_right).bytes
+        ws = KPM._kpm2d_workspace(NH, NR, K_left, K_right)
+        @test sum(length, ws) * sizeof(ComplexF64) == bytes
+    end
+    H = spdiagm(0 => fill(0.5 + 0.0im, NH))
+    ψ = KPM.random_phase_vectors(Xoshiro(808), NH, NR)
+    log = mktemp() do path, io
+        redirect_stdout(io) do
+            KPM.kpm_2d(H, H, H, 6, NR, NH; psi_in = ψ, arr_size = 5, right_block = 4, verbose = 1)
+        end
+        flush(io)
+        read(path, String)
+    end
+    bytes = KPM.kpm_2d_blocking(NH, NR, 6; arr_size = 5, right_block = 4).bytes
+    @test occursin("kpm_2d blocking: arr_size=5, right_block=4, workspace=$bytes bytes", log)
+end
+
+@testset "kpm_2d! takes no workspace arrays; the internal workspace is reusable" begin
+    rng = Xoshiro(809)
+    NH, NR, NC = 36, 3, 11
+    H, Jα, Jβ = _blocking_model(rng, 6)
+    H2 = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H2 ./= 1.2 * opnorm(H2)
+    ψl = KPM.random_phase_vectors(rng, NH, NR)
+    ψr = KPM.random_phase_vectors(rng, NH, NR)
+    ψl2 = KPM.random_phase_vectors(rng, NH, NR)
+    μ = zeros(ComplexF64, NC, NC)
+    for name in (:ψ0r, :Jψ0r, :JTnHJψr, :ψall_r, :ψ0l, :ψall_l, :ψw, :μblock)
+        kw = NamedTuple{(name,)}((zeros(ComplexF64, NH, NR, 4),))
+        @test_throws MethodError KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl, ψr; kw...)
+    end
+
+    # One workspace across calls that change H, both probes and the vertices:
+    # nothing carries over. Left tiles 4+4+3, right tiles 3+3+3+2.
+    ws = KPM._kpm2d_workspace(NH, NR, 4, 3)
+    foreach(buffer -> fill!(buffer, NaN), ws)
+    for (Hc, Ja, Jb, l, r) in
+        ((H, Jα, Jβ, ψl, ψr), (H2, Jα, Jβ, ψl, ψr), (H2, Jβ, Jα, ψl2, ψl), (H, Jα, Jβ, ψl, ψr))
+        fill!(μ, NaN)
+        KPM._kpm_2d_blocked!(Hc, Ja, Jb, NC, NR, NH, μ, l, r, ws, false, :NONE, 0)
+        @test μ ≈ _kpm2d_dense_reference(Hc, Ja, Jb, l, r, NC) rtol = 1e-12 atol = 1e-12
+    end
 end
 
 @testset "parity and mn_sym semantics" begin
@@ -422,37 +455,24 @@ end
     @test got_current ≈ ref_current rtol = 1e-12 atol = 1e-12
 end
 
-function _allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH)
-    return @allocated KPM.kpm_2d!(
-        H,
-        J,
-        J,
-        NC,
-        NR,
-        NH,
-        μ,
-        ψ;
-        ws...,
-        arr_size = size(ws.ψall_l, 3),
-        right_block = size(ws.JTnHJψr, 3),
-    )
-end
+_allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH) =
+    @allocated KPM._kpm_2d_blocked!(H, J, J, NC, NR, NH, μ, ψ, ψ, ws, false, :NONE, 0)
 
 # CPU-only: on the GPU device @allocated also counts host staging buffers.
-KPM.whichcore() || @testset "supplied-workspace allocation guard" begin
+KPM.whichcore() || @testset "reused-workspace allocation guard" begin
     # With K_left = 2 and K_right = 1 the number of block pairs is NC²/2, so
     # any per-block (or per-step) allocation shows up as growth in the
     # allocation count between NC = 32 and NC = 64; the per-call overhead
-    # (view arrays, kwargs) is NC-independent up to the μ-view maps.
+    # (view arrays) is NC-independent up to the μ-view maps.
     NH, NR = 4096, 2
     H = spdiagm(-1 => fill(0.1, NH - 1), 0 => fill(0.2, NH), 1 => fill(0.1, NH - 1))
     J = spdiagm(0 => ones(NH))
     ψ = KPM.random_phase_vectors(Xoshiro(806), NH, NR)
-    ws = _kpm2d_workspaces(NH, NR, 2, 1)
+    ws = KPM._kpm2d_workspace(NH, NR, 2, 1)
     alloc = Dict{Int,Int}()
     for NC in (32, 64)
         μ = zeros(ComplexF64, NC, NC)
-        KPM.kpm_2d!(H, J, J, NC, NR, NH, μ, ψ; ws...)
+        _allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH)
         alloc[NC] = _allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH)
     end
     @test alloc[64] < 1_000_000
