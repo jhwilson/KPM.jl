@@ -783,7 +783,7 @@ function diamagnetic_term(
     # (a non-device-assemblable operator throws rather than mix residences).
     # Internal callers pass an already-resident `Hs` to avoid a re-upload.
     if Hs === nothing
-        Hs = ScaledOperator(_device_operator(op, "diamagnetic_term"), scale, 0.0)
+        Hs = ScaledOperator(_place_operator(op, dt_cplx, "diamagnetic_term"), scale, 0.0)
     else
         Hs.a == scale || throw(
             ArgumentError(
@@ -1098,8 +1098,10 @@ function superfluid_stiffness(
     # Scale estimation runs on the host (deterministic, one-time); the moment
     # recurrences run wherever the active device puts the assembled operator.
     # A non-device-assemblable operator throws rather than mix residences.
-    Hs_sc = ScaledOperator(_device_operator(op, "superfluid_stiffness"), a_common, 0.0)
-    Hs_n = ScaledOperator(_device_operator(op_n, "superfluid_stiffness"), a_common, 0.0)
+    op_placed = _place_operator(op, dt_cplx, "superfluid_stiffness")
+    op_n_placed = _place_operator(op_n, dt_cplx, "superfluid_stiffness")
+    Hs_sc = ScaledOperator(op_placed, a_common, 0.0)
+    Hs_n = ScaledOperator(op_n_placed, a_common, 0.0)
 
     NH = 2 * op.N
     NR_int = Int(NR)

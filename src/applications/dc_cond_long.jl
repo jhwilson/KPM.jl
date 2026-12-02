@@ -114,8 +114,8 @@ function dc_long(
 
     # plain matrices only on the device: mul! through a Hermitian-wrapped
     # CuSparseMatrixCSR multiplies by the stored triangle only
-    H = maybe_to_device(sparse(H), dt_cplx)
-    Jα = maybe_to_device(sparse(Jα), dt_cplx)
+    H = to_device(sparse(H), dt_cplx)
+    Jα = to_device(sparse(Jα), dt_cplx)
 
     fill!(ψr, 0)
 

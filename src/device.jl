@@ -25,18 +25,75 @@ present), `false` for CPU-only operation.
 whichcore() = !(ACTIVE_DEVICE[] isa CPUDevice)
 
 """
-    maybe_to_device(x[, expect_eltype])
+    to_device(x[, T = eltype(x)])
 
-Move `x` to the active device; no-op on CPU. On GPU, sparse matrices are
-converted to CSR storage with element type `expect_eltype`, so that `mul!`
-against the complex Chebyshev block vectors is supported by CUSPARSE.
-SubArrays are never moved.
+Move the operator or array `x` to the active device with element type `T`.
+
+With no GPU active ([`whichcore`](@ref) is `false`) this returns `x` itself,
+whatever `x` is, and never throws. With the CUDA extension active:
+
+- a host `Array` becomes a `CuArray{T}`, and a `SparseMatrixCSC` a
+  `CuSparseMatrixCSR{T}`, CUSPARSE's preferred layout. Device sparse indices
+  are 32-bit (`Cint`): dimensions and nnz must stay below `typemax(Int32)`;
+- a [`BdGOperator`](@ref) with a sparse `h` and matrix `h_hole` and `D`
+  blocks is assembled with [`bdg_assemble`](@ref) and moved as one CSR
+  matrix; a [`ScaledOperator`](@ref) moves the operator it wraps;
+- an operand already on the device is returned unchanged when its element
+  type is `T`, and throws an `ArgumentError` otherwise: convert the element
+  type before uploading, e.g. `KPM.to_device(H, ComplexF64)`;
+- anything else throws an `ArgumentError`: views, `Hermitian`, `Symmetric`
+  and `Adjoint` wrappers, `BdGOperator`s with dense or matrix-free blocks,
+  and other matrix-free operators. Materialize such an operand first
+  (`sparse(x)`, `Matrix(x)`, `collect(x)`).
+
+The flag-placed entry points ([`kpm_1d!`](@ref), [`kpm_1d_current!`](@ref),
+[`kpm_2d!`](@ref), [`kpm_3d!`](@ref), the typed [`evolve`](@ref),
+[`fermi_projector`](@ref), [`chern_marker`](@ref),
+[`chern_marker_region`](@ref), [`superfluid_stiffness`](@ref),
+[`diamagnetic_term`](@ref)) call this on their operators, so with a GPU
+active they throw for an operator that cannot move. Calling it yourself
+places an operator once for reuse across calls, or for the caller-placed
+routines ([`chebyshev_action!`](@ref), [`evolve!`](@ref),
+[`bdg_channel_moments`](@ref)), which run where the operator lives. The
+moment recurrences run in `ComplexF64`, so place operators for them with
+`T = ComplexF64`. Copy a device array back to the host with `Array(x)`.
 """
-maybe_to_device(x, expect_eltype = eltype(x)) = to_device(ACTIVE_DEVICE[], x, expect_eltype)
-maybe_to_device(x::SubArray, expect_eltype = eltype(x)) = x
+to_device(x, T::Type = eltype(x)) = whichcore() ? device_transfer(ACTIVE_DEVICE[], x, T) : x
 
-# Generic fallback: anything without a device-specific method stays put.
-to_device(::AbstractDevice, x, expect_eltype) = x
+# Device hook behind `to_device`; only reached with a non-CPU device active.
+device_transfer(dev::AbstractDevice, x, T) = throw(
+    ArgumentError(
+        "KPM.to_device: cannot move a $(typeof(x)) to the active device $(typeof(dev)); " *
+        "materialize it first (e.g. sparse(x), Matrix(x) or collect(x))",
+    ),
+)
+
+# For device hooks: an operand that is already resident moves nowhere, and a
+# silent element-type change is refused.
+function _keep_resident(x, T)
+    eltype(x) == T || throw(
+        ArgumentError(
+            "KPM.to_device: the $(typeof(x)) is already on the device with element type " *
+            "$(eltype(x)), not the requested $T; convert the element type before uploading",
+        ),
+    )
+    return x
+end
+
+# Flag-placed entry points: `to_device` with the call site named in the error.
+function _place_operator(x, T, context::AbstractString, hint::AbstractString = "")
+    try
+        return to_device(x, T)
+    catch err
+        err isa ArgumentError || rethrow()
+        throw(ArgumentError("$context: $(err.msg)$hint"))
+    end
+end
+
+# Lenient transfer for probe blocks and internal data: a plain `Array` moves,
+# anything else (views, arrays already on the device) is returned unchanged.
+maybe_to_device(x::Array, T = eltype(x)) = to_device(x, T)
+maybe_to_device(x, T = eltype(x)) = x
 
 """
     maybe_to_host(x)
