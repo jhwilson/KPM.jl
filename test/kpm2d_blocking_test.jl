@@ -454,6 +454,56 @@ end
     @test within(got2, ref2)
 end
 
+# Matrix-free operators: block products on any AbstractMatrix, column products
+# on any AbstractVector. This is the documented requirement.
+struct _BlockOp{M}
+    A::M
+end
+LinearAlgebra.mul!(Y::AbstractMatrix, op::_BlockOp, X::AbstractMatrix) = mul!(Y, op.A, X)
+LinearAlgebra.mul!(y::AbstractVector, op::_BlockOp, x::AbstractVector, α::Number, β::Number) =
+    mul!(y, op.A, x, α, β)
+
+# Operators whose block product needs a plain Matrix input: H accepts any
+# output, the vertex only Matrix × Matrix. Both are outside the requirement.
+struct _MatrixInputH{M}
+    A::M
+end
+LinearAlgebra.mul!(Y::AbstractMatrix, op::_MatrixInputH, X::Matrix) = mul!(Y, op.A, X)
+LinearAlgebra.mul!(
+    y::AbstractVector,
+    op::_MatrixInputH,
+    x::AbstractVector,
+    α::Number,
+    β::Number,
+) = mul!(y, op.A, x, α, β)
+struct _MatrixOnlyJ{M}
+    A::M
+end
+LinearAlgebra.mul!(Y::Matrix, op::_MatrixOnlyJ, X::Matrix) = mul!(Y, op.A, X)
+
+@testset "matrix-free operators" begin
+    rng = Xoshiro(810)
+    NH, NR, NC = 14, 3, 7
+    H = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H ./= 1.2 * opnorm(H)
+    Jα, Jβ, Jγ = (randn(rng, ComplexF64, NH, NH) for _ = 1:3)
+    ψl = KPM.random_phase_vectors(rng, NH, NR)
+    ψr = KPM.random_phase_vectors(rng, NH, NR)
+    kw = (psi_in_l = ψl, psi_in_r = ψr, arr_size = 3, right_block = 2)
+
+    dense2 = KPM.kpm_2d(H, Jα, Jβ, NC, NR, NH; kw...)
+    @test KPM.kpm_2d(_BlockOp(H), _BlockOp(Jα), _BlockOp(Jβ), NC, NR, NH; kw...) == dense2
+    dense3 = KPM.kpm_3d(H, Jα, Jβ, Jγ, NC, NR, NH; kw...)
+    got3 = KPM.kpm_3d(_BlockOp(H), _BlockOp(Jα), _BlockOp(Jβ), _BlockOp(Jγ), NC, NR, NH; kw...)
+    @test got3 == dense3
+
+    # The left starter of kpm_2d multiplies H into a workspace view, and the
+    # right starter applies Jα (Jγ in kpm_3d) to a workspace view.
+    @test_throws MethodError KPM.kpm_2d(_MatrixInputH(H), Jα, Jβ, NC, NR, NH; kw...)
+    @test_throws MethodError KPM.kpm_2d(H, _MatrixOnlyJ(Jα), Jβ, NC, NR, NH; kw...)
+    @test_throws MethodError KPM.kpm_3d(H, Jα, Jβ, _MatrixOnlyJ(Jγ), NC, NR, NH; kw...)
+end
+
 @testset "kpm_1d and current dense references" begin
     rng = Xoshiro(805)
     NH, NR, NC = 20, 3, 24

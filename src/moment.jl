@@ -175,6 +175,14 @@ Output: nothing. Result is saved on μ.
 The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
 `O(NH * NR * (K_left + K_right))`, plus the small dense result block.
 
+`H`, `Jα` and `Jβ` may be matrix-free operators. Each needs a three-argument
+`mul!(Y, A, X)` for `NH × NR` blocks `X` and `Y` that are `Matrix`es or
+strided views (`SubArray`s) of the internal workspace, and `H` also a
+five-argument `mul!(y, H, x, α, β)` on column views of such blocks. Methods
+defined for `AbstractMatrix` and `AbstractVector` (or `StridedMatrix` and
+`StridedVector`) operands suffice; a `mul!` defined only for `Matrix`
+operands throws a `MethodError`.
+
   - `moment_parity` : The condition enforced on μmn. Choose from `:NONE`, `:ODD` and `:EVEN`.
     `:NONE` keeps all μmn; `:ODD` keeps only μmn with `mod(m+n, 2)==1` and
     `:EVEN` only `mod(m+n, 2)==0`, zeroing the rest. The blocked GEMM computes
@@ -300,6 +308,11 @@ Output: `mu`, a 3D `ComplexF64` array with implemented layout
   - `psi_in_l`, `psi_in_r`
     Left and right probe blocks, size `(NH, NR)`. Not modified and not
     normalized.
+
+Matrix-free operators need the `mul!` methods stated for [`kpm_2d!`](@ref):
+three-argument products on `NH × NR` blocks that are `Matrix`es or strided
+views (`SubArray`s) for all four operators (`Jγ` takes the place of the
+inner `Jα`), and the five-argument product on column views for `H`.
 
 **KWARGS**
 

@@ -72,6 +72,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   right ring. `kpm_2d_blocking` reports the
   smaller footprint, so under a fixed `workspace_bytes` the automatic
   `arr_size` can be larger than before.
+- Matrix-free operators passed to `kpm_2d!`, `kpm_2d`, `kpm_3d!` and
+  `kpm_3d` must accept strided matrix views (`SubArray`s of the internal
+  workspace) as the input block of their three-argument `mul!`. `H` and `Jα`
+  of `kpm_2d!` and `Jγ` of `kpm_3d!` were previously given plain `Matrix`
+  inputs there; an operator whose `mul!` accepts only `Matrix` operands now
+  throws a `MethodError`. Defining the methods for `AbstractMatrix` (or
+  `StridedMatrix`) operands, as the other products already required, is
+  enough. The blocks of a matrix-free `BdGOperator` (`superfluid_stiffness`)
+  likewise now receive views of the 3-D workspace as input.
 - `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
   `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
   bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when
