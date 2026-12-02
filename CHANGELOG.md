@@ -59,8 +59,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kpm_2d!` no longer accepts the workspace array keywords `ψ0r`, `Jψ0r`,
   `JTnHJψr`, `ψall_r`, `ψ0l`, `ψall_l`, `ψw` and `μblock`; passing one is a
   `MethodError`. The workspace is always allocated from the blocking that
-  `arr_size`, `right_block` and `workspace_bytes` resolve to. The output is
-  zeroed only after the blocking and the probe sizes have been checked.
+  `arr_size`, `right_block` and `workspace_bytes` resolve to, so `NC = 1`,
+  which ran only with supplied workspaces, now throws an `ArgumentError` like
+  every other call. The output is zeroed only after the blocking and the
+  probe sizes have been checked; a call that throws there leaves it unchanged
+  (it used to be zeroed first).
 - The `kpm_2d!` workspace (also used by `kpm_3d!` and `superfluid_stiffness`)
   is `arr_size + right_block + 3` recurrence blocks plus the GEMM result
   buffer, four blocks less than before: the right Chebyshev states advance in

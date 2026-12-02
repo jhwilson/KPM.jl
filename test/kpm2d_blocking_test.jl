@@ -177,6 +177,12 @@ end
         kw = NamedTuple{(name,)}((zeros(ComplexF64, NH, NR, 4),))
         @test_throws MethodError KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl, ψr; kw...)
     end
+    # NC = 1 and a wrong probe size throw before the output is touched.
+    sentinel = complex(7.0, -7.0)
+    fill!(μ, sentinel)
+    @test_throws ArgumentError KPM.kpm_2d!(H, Jα, Jβ, 1, NR, NH, μ, ψl, ψr)
+    @test_throws AssertionError KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl[:, 1:2], ψr)
+    @test all(==(sentinel), μ)
 
     # One workspace across calls that change H, both probes and the vertices:
     # nothing carries over. Left tiles 4+4+3, right tiles 3+3+3+2.

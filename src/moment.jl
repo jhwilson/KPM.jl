@@ -135,25 +135,26 @@ Output: nothing. Result is saved on μ.
 
   - `Jβ` : Current operator. A sparse 2D array.
 
-  - `NC` : Integer. KPM cutoff order.
+  - `NC` : Integer. KPM cutoff order, at least 2.
 
   - `NR` : Integer. Number of random vectors.
 
   - `NH` : Integer. Dimension of H, Jα and Jβ
 
   - `μ` : 2D Array of dimension (NC, NC). Results will be updated here. Any data
-    will be overwritten.
+    will be overwritten, but only after the blocking and the probe sizes have
+    been checked: a call that throws there leaves `μ` as it was.
 
   - `psi_in` : Set `psi_in_l` and `psi_in_r`. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
     Usually `psi_in` should be normalized.
 
-  - `psi_in_l` : Passes value to ψ0l. Size is (NH, NR). The array is not updated.
+  - `psi_in_l` : The left probe block ψ0l. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
     Usually `psi_in_l` should be normalized. `psi_in_l` is given as column vector
     of ket ``|ψl> = <ψl|^\\dagger``
 
-  - `psi_in_r` : Passes value to ψ0r. Size is (NH, NR). The array is not updated.
+  - `psi_in_r` : The right probe block ψ0r. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
     Usually `psi_in_r` should be normalized. `psi_in_r` is given as column vector
     of ket ``|ψr>``.
@@ -213,7 +214,7 @@ Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
     Current operator. A sparse 2D array.
 
   - `NC`
-    Integer. KPM cutoff order.
+    Integer. KPM cutoff order, at least 2.
 
   - `NR`
     Integer. Number of random vectors to choose from. When skipped, understood as NR=1.
@@ -225,11 +226,11 @@ Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
 
   - `psi_in_l`
 
-Passes value to ψ0l. The array is not updated. Size must be (NH, NR).
+The left probe block ψ0l. The array is not updated. Size must be (NH, NR).
 
   - `psi_in_r`
 
-Passes value to ψ0r. The array is not updated. Size must be (NH, NR).
+The right probe block ψ0r. The array is not updated. Size must be (NH, NR).
 
   - `psi_in`
 
