@@ -159,7 +159,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   moments, built once and passed to `two_energy_response` to sweep `beta`,
   `eta`, `omega`, or `Ef` at `O(Np^2)` cost per point without an `Np × Np`
   allocation.
-- Documentation that the `eta > 0` node sum of `two_energy_response` reaches
-  the continuum and static limits only while the node spacing resolves `eta`,
-  and that the `TwoEnergyNodes` constructor cannot check hand-supplied arrays
-  for consistency.
+- Documentation of the `eta → 0` limit of the `two_energy_response` node sum
+  at fixed `Np`: for `omega = 0` and finite `beta` it tends to the
+  off-diagonal node sum, which omits an `O(1/Np)` diagonal contribution to the
+  static value; the band-centre spacing `π a / Np` is a guide for resolving
+  the width-`eta` kernel near a resonance. Also that the `TwoEnergyNodes`
+  constructor cannot verify the provenance of its arrays.
