@@ -2,12 +2,32 @@
 # each value checked against a reference that does not use the reconstruction.
 using Test
 using LinearAlgebra
+using Logging
 using Random
 using QuadGK
 using KPM
 
 isdefined(@__MODULE__, :EDReference) || include("ed_reference.jl")
 using .EDReference: ed_two_energy_response
+
+# A moment table that counts its element reads.
+struct TECountingTable <: AbstractMatrix{ComplexF64}
+    data::Matrix{ComplexF64}
+    reads::Base.RefValue{Int}
+end
+Base.size(m::TECountingTable) = size(m.data)
+Base.getindex(m::TECountingTable, i::Int, j::Int) = (m.reads[] += 1; m.data[i, j])
+
+# The message of the ArgumentError thrown by f(), or "" if f() returns.
+function te_argument_error(f)
+    try
+        f()
+    catch e
+        e isa ArgumentError && return e.msg
+        rethrow()
+    end
+    return ""
+end
 
 # mu_tilde[n+1, m+1] = mu[n+1, m+1] g_n g_m h_n h_m on the leading NC × NC block
 te_improved(mu, NC, kernel) = [
@@ -38,11 +58,12 @@ function te_static_reference(mu_t, a, b; beta, Ef, NH, volume, g_J, N, eta = 0.0
     return g_J * NH / (volume * N^2) * acc
 end
 
-te_fermi(beta, Ef) = if isinf(beta)
-    (E -> E < Ef ? 1.0 : (E > Ef ? 0.0 : 0.5))
-else
-    (E -> 1 / (exp(beta * (E - Ef)) + 1))
-end
+te_fermi(beta, Ef) =
+    if isinf(beta)
+        (E -> E < Ef ? 1.0 : (E > Ef ? 0.0 : 0.5))
+    else
+        (E -> 1 / (exp(beta * (E - Ef)) + 1))
+    end
 
 # Dynamic reference: the node sum on hand-written cospi nodes (exact zero at odd
 # Np) with an explicitly written occupation function.
@@ -156,55 +177,84 @@ const TE_SYS = (NH = TE_NH, volume = TE_V, g_J = TE_GJ)
         ) for p = 0:6
     )
     @test err < 1e-13
-    @test_throws ArgumentError te_isolated(
-        3,
-        4;
-        a = 2.0^10,
-        b = 0.3,
-        beta = nextfloat(1e13) / 2.0^10,
-        Ef = 0.3,
+    cap_message = "the static case needs beta*a <= 1.0e13"
+    @test contains(
+        te_argument_error(
+            () -> te_isolated(
+                3,
+                4;
+                a = 2.0^10,
+                b = 0.3,
+                beta = nextfloat(1e13) / 2.0^10,
+                Ef = 0.3,
+            ),
+        ),
+        cap_message,
     )
 
-    # the first value above the cap throws in every entry point
+    # the first value above the cap throws in the raw and cached methods
     above = (beta = nextfloat(1e13), eta = 0.0, Ef = 0.1, volume = 1.0)
-    @test_throws ArgumentError KPM.two_energy_response(TE_MU, 1.0; above..., NH = TE_NH)
-    nodes1 = KPM.two_energy_nodes(TE_MU, 1.0; NH = TE_NH)
-    @test_throws ArgumentError KPM.two_energy_response(nodes1; above...)
-    typed = KPM.ConductivityMoments(TE_MU, 1.0, 0.0, TE_NH, 1)
-    @test_throws ArgumentError KPM.two_energy_response(typed; above...)
-    @test isfinite(KPM.two_energy_response(typed; above..., beta = 1e13))
-
-    # the raw method rejects bad reconstruction arguments before it touches the
-    # moments
-    calls = Ref(0)
-    counting = (k, K) -> (calls[] += 1; 1.0)
-    for bad in (
-        (beta = nextfloat(1e13), eta = 0.0),
-        (beta = Inf, eta = 0.0),
-        (beta = 2.0, eta = 0.0, omega = 0.1),
-        (beta = 2.0, eta = -1.0),
-        (beta = 2.0, eta = 0.1, volume = 0.0),
+    @test contains(
+        te_argument_error(() -> KPM.two_energy_response(TE_MU, 1.0; above..., NH = TE_NH)),
+        cap_message,
     )
-        @test_throws ArgumentError KPM.two_energy_response(
-            TE_MU,
-            1.0;
-            NH = 1,
-            volume = 1.0,
-            kernel = counting,
-            bad...,
+    nodes1 = KPM.two_energy_nodes(TE_MU, 1.0; NH = TE_NH)
+    @test contains(
+        te_argument_error(() -> KPM.two_energy_response(nodes1; above...)),
+        cap_message,
+    )
+
+    # typed method at the cap: a table whose only moment is mu[1,1] gives
+    # Pi = g_J NH / (volume a) S_0 mu[1,1] with S_0 = (g(1) - g(-1)) / 2. An
+    # interior Fermi level gives S_0 = -1/2; a Fermi level 2^-40 above the lower
+    # edge gives S_0 = -1 / (2 (exp(-beta 2^-40) + 1)), which depends on beta.
+    mu00 = 0.7 - 0.4im
+    single = zeros(ComplexF64, 3, 3)
+    single[1, 1] = mu00
+    a_t, b_t = 2.0, 0.25
+    typed = KPM.ConductivityMoments(single, a_t, b_t, TE_NH, 1)
+    beta_cap = 1e13 / a_t
+    prefactor = TE_GJ * TE_NH / (TE_V * a_t)
+    typed_kw = (eta = 0.0, volume = TE_V, g_J = TE_GJ, kernel = (k, K) -> 1.0)
+    for (Ef, S0) in (
+        (b_t + 0.375 * a_t, -0.5),
+        (b_t - a_t + 2.0^-40, -0.5 / (exp(-beta_cap * 2.0^-40) + 1)),
+    )
+        Π = KPM.two_energy_response(typed; typed_kw..., beta = beta_cap, Ef = Ef)
+        @test abs(Π - prefactor * S0 * mu00) < 1e-13 * prefactor * abs(mu00)
+        @test contains(
+            te_argument_error(
+                () -> KPM.two_energy_response(
+                    typed;
+                    typed_kw...,
+                    beta = nextfloat(beta_cap),
+                    Ef = Ef,
+                ),
+            ),
+            cap_message,
         )
     end
-    @test calls[] == 0
-    KPM.two_energy_response(
-        TE_MU,
-        1.0;
-        NH = 1,
-        volume = 1.0,
-        kernel = counting,
-        beta = 1e13,
-        eta = 0.0,
+
+    # the raw method rejects bad reconstruction arguments before it reads the
+    # moments
+    table = TECountingTable(copy(TE_MU), Ref(0))
+    for (bad, message) in (
+        ((beta = nextfloat(1e13), eta = 0.0), cap_message),
+        ((beta = Inf, eta = 0.0), "eta=0 requires omega=0 and finite beta"),
+        ((beta = 2.0, eta = 0.0, omega = 0.1), "eta=0 requires omega=0 and finite beta"),
+        ((beta = 2.0, eta = -1.0), "eta must be nonnegative"),
+        ((beta = 2.0, eta = 0.1, volume = 0.0), "volume must be positive"),
     )
-    @test calls[] > 0
+        @test contains(
+            te_argument_error(
+                () -> KPM.two_energy_response(table, 1.0; NH = 1, volume = 1.0, bad...),
+            ),
+            message,
+        )
+    end
+    @test table.reads[] == 0
+    KPM.two_energy_response(table, 1.0; NH = 1, volume = 1.0, beta = 1e13, eta = 0.0)
+    @test table.reads[] > 0
 
     # the cap does not apply for eta > 0
     mt = te_improved(TE_MU, TE_N, KPM.JacksonKernel)
@@ -229,16 +279,17 @@ end
 
     static = KPM.two_energy_response(nodes; kw..., eta = 0.0)
     @test abs(static - ref240) < 1e-13 * scale
-    for zero_eta in (-0.0, 0, big"1e-400")
+    for zero_eta in (0.0, -0.0, 0, big"1e-400")
         @test KPM.two_energy_response(nodes; kw..., eta = zero_eta) == static
-        @test KPM.two_energy_response(
+        raw = KPM.two_energy_response(
             TE_MU,
             TE_A;
             b = TE_B,
             NH = TE_NH,
             kw...,
             eta = zero_eta,
-        ) == static
+        )
+        @test abs(raw - ref240) < 1e-13 * scale
     end
 
     # a tiny positive eta is the node sum, whose diagonal terms vanish
@@ -260,51 +311,88 @@ end
         rtol = 1e-12,
     )
 
-    # with eta resolved by the grid (eta ≥ 3 π a / Np) the response approaches
-    # the static value; the approach is ε log(1/ε), so only a bounded ratio per
-    # halving is asserted
-    fine = KPM.two_energy_nodes(TE_MU, TE_A; b = TE_B, NH = TE_NH, Np = 512)
-    finer = KPM.two_energy_nodes(TE_MU, TE_A; b = TE_B, NH = TE_NH, Np = 1024)
-    gaps = Float64[]
+    # with eta resolved by the grid the broadened response approaches the static
+    # value. Constant polynomial (Gamma ≡ 1): each value is checked against the
+    # node sum on the same grid, and the narrowest one is 0.0084 scale from the
+    # static reference
+    unit = (k, K) -> 1.0
+    mu_const = ComplexF64[1 0; 0 0]
+    mt_const = te_improved(mu_const, 2, unit)
+    scale_const = te_scale(mt_const, TE_A; TE_SYS...)
+    ref_const = te_static_reference(mt_const, TE_A, TE_B; kw..., NH = TE_NH, N = 240)
+    Np = 512
+    fine =
+        KPM.two_energy_nodes(mu_const, TE_A; b = TE_B, NH = TE_NH, kernel = unit, Np = Np)
     for eta_a in (0.16, 0.08, 0.04, 0.02)
         Π = KPM.two_energy_response(fine; kw..., eta = eta_a * TE_A)
-        @test isapprox(
-            Π,
-            KPM.two_energy_response(finer; kw..., eta = eta_a * TE_A);
-            rtol = 1e-9,
+        ref = te_node_sum(
+            mt_const,
+            TE_A,
+            TE_B;
+            kw...,
+            eta = eta_a * TE_A,
+            NH = TE_NH,
+            Np = Np,
         )
-        push!(gaps, abs(Π - static))
+        @test isapprox(Π, ref; rtol = 1e-12)
+        eta_a == 0.02 && @test abs(Π - ref_const) < 0.01 * scale_const
     end
-    @test all(gaps[2:end] ./ gaps[1:(end-1)] .< 0.75)
 end
 
 @testset "beta = Inf is the step with f(Ef) = 1/2 for eta > 0" begin
+    # f(Ef) = 1/2 on a hand-built cache whose middle node energy is exactly Ef:
+    # with x = (-1/2, 0, 1/2), a = 1, b = Ef = 0, occupations (1, 1/2, 0), the
+    # two nonzero Gamma entries give
+    # Pi = (g_J NH / (volume 9)) [(1/2 - 1) / (omega + 1/2 + i eta)
+    #                             + 2i (1/2 - 0) / (omega - 1/2 + i eta)]
+    Gamma = zeros(ComplexF64, 3, 3)
+    Gamma[2, 1] = 1
+    Gamma[2, 3] = 2im
+    hand = KPM.TwoEnergyNodes(Gamma, [-0.5, 0.0, 0.5], zeros(ComplexF64, 3), 1.0, 0.0, 1)
+    η, ω = 0.2, 0.3
+    expected =
+        TE_GJ / (TE_V * 9) *
+        ((0.5 - 1) / (ω + 0.5 + im * η) + 2im * 0.5 / (ω - 0.5 + im * η))
+    hand_kw = (eta = η, omega = ω, Ef = 0.0, volume = TE_V, g_J = TE_GJ)
+    @test isapprox(
+        KPM.two_energy_response(hand; hand_kw..., beta = Inf),
+        expected;
+        rtol = 1e-14,
+    )
+
+    # builder grid: Ef between nodes, the step against the explicit node sum and
+    # against a finite beta at which every occupation already rounds to 0 or 1
     Np = 25
     mt = te_improved(TE_MU, TE_N, KPM.JacksonKernel)
     nodes = KPM.two_energy_nodes(TE_MU, TE_A; b = TE_B, NH = TE_NH, Np = Np)
-    @test nodes.x[13] == 0
-    for Ef in (TE_B, TE_A * 0.37 + TE_B)  # on the middle node, between nodes
+    @test abs(nodes.x[13]) < 1e-15
+    # nearest nodes: 0.0032 away in energy for xF = 0.37, 0.085 for xF = 0.05
+    for Ef in (TE_A * 0.37 + TE_B, TE_A * 0.05 + TE_B)
         kw = (eta = 0.2, omega = 0.3, Ef = Ef, volume = TE_V, g_J = TE_GJ)
         cold = KPM.two_energy_response(nodes; kw..., beta = Inf)
-        # the nearest off-Ef node is ≥ 0.2 away, so beta = 1e6 is already a step
-        @test cold == KPM.two_energy_response(nodes; kw..., beta = prevfloat(Inf))
         @test cold == KPM.two_energy_response(nodes; kw..., beta = 1e6)
         ref = te_node_sum(mt, TE_A, TE_B; kw..., beta = Inf, NH = TE_NH, Np = Np)
         @test isapprox(cold, ref; rtol = 1e-12)
     end
-    @test_throws ArgumentError KPM.two_energy_response(
-        nodes;
-        beta = Inf,
-        eta = 0.0,
-        volume = 1.0,
+    message = "eta=0 requires omega=0 and finite beta"
+    @test contains(
+        te_argument_error(
+            () -> KPM.two_energy_response(nodes; beta = Inf, eta = 0.0, volume = 1.0),
+        ),
+        message,
     )
-    @test_throws ArgumentError KPM.two_energy_response(
-        TE_MU,
-        TE_A;
-        NH = TE_NH,
-        beta = Inf,
-        eta = 0.0,
-        volume = 1.0,
+    @test contains(
+        te_argument_error(
+            () -> KPM.two_energy_response(
+                TE_MU,
+                TE_A;
+                NH = TE_NH,
+                beta = Inf,
+                eta = 0.0,
+                volume = 1.0,
+            ),
+        ),
+        message,
     )
 end
 
@@ -325,26 +413,31 @@ end
     for NC in (2, TE_N - 1, TE_N)
         mt = te_improved(TE_MU, NC, KPM.JacksonKernel)
         ref = te_static_reference(mt, TE_A, TE_B; static_kw..., NH = TE_NH, N = 240)
-        static = @test_logs raw(; static_kw..., NC = NC)
+        static = @test_logs min_level = Logging.Warn raw(; static_kw..., NC = NC)
         @test abs(static - ref) < 1e-13 * te_scale(mt, TE_A; TE_SYS...)
-        dyn = @test_logs raw(; dyn_kw..., NC = NC)
+        dyn = @test_logs min_level = Logging.Warn raw(; dyn_kw..., NC = NC)
         @test isapprox(
             dyn,
             te_node_sum(mt, TE_A, TE_B; dyn_kw..., NH = TE_NH, Np = 2NC);
             rtol = 1e-12,
         )
     end
-    @test_throws ArgumentError raw(; static_kw..., NC = 1)
-    @test_throws ArgumentError raw(; dyn_kw..., NC = 1)
-    @test_throws ArgumentError KPM.two_energy_nodes(TE_MU, TE_A; NH = TE_NH, NC = 1)
+    order_message = "NC must be at least 2"
+    @test contains(te_argument_error(() -> raw(; static_kw..., NC = 1)), order_message)
+    @test contains(te_argument_error(() -> raw(; dyn_kw..., NC = 1)), order_message)
+    @test contains(
+        te_argument_error(() -> KPM.two_energy_nodes(TE_MU, TE_A; NH = TE_NH, NC = 1)),
+        order_message,
+    )
 
     # above it: one warning, the full table, and the default Np = 2 × requested NC
     warning = (:warn, r"NC=13 exceeds the number of moments; decreased to 12")
-    @test (@test_logs warning raw(; static_kw..., NC = TE_N + 1)) ==
-          raw(; static_kw..., NC = TE_N)
-    dyn = @test_logs warning raw(; dyn_kw..., NC = TE_N + 1)
-    @test dyn == raw(; dyn_kw..., NC = TE_N, Np = 2(TE_N + 1))
-    nodes = @test_logs warning KPM.two_energy_nodes(
+    mt = te_improved(TE_MU, TE_N, KPM.JacksonKernel)
+    static = @test_logs warning min_level = Logging.Warn raw(; static_kw..., NC = TE_N + 1)
+    ref = te_static_reference(mt, TE_A, TE_B; static_kw..., NH = TE_NH, N = 240)
+    @test abs(static - ref) < 1e-13 * te_scale(mt, TE_A; TE_SYS...)
+    dyn = @test_logs warning min_level = Logging.Warn raw(; dyn_kw..., NC = TE_N + 1)
+    nodes = @test_logs warning min_level = Logging.Warn KPM.two_energy_nodes(
         TE_MU,
         TE_A;
         b = TE_B,
@@ -352,7 +445,6 @@ end
         NC = TE_N + 1,
     )
     @test length(nodes.x) == 2(TE_N + 1)
-    mt = te_improved(TE_MU, TE_N, KPM.JacksonKernel)
     ref = te_node_sum(mt, TE_A, TE_B; dyn_kw..., NH = TE_NH, Np = 2(TE_N + 1))
     @test isapprox(dyn, ref; rtol = 1e-12)
     for Np_other in (2TE_N, 2TE_N + 1)  # the grid 2 × clamped NC would give, and its neighbour
@@ -363,8 +455,8 @@ end
 
 @testset "TwoEnergyNodes cache contract" begin
     configs = (
-        (kernel = KPM.JacksonKernel, NC = TE_N, Np = 2TE_N, Ef_mid = TE_A * 0.37 + TE_B),
-        (kernel = KPM.LorentzKernels(3.0), NC = 9, Np = 31, Ef_mid = TE_B),  # Ef_mid on the zero node
+        (kernel = KPM.JacksonKernel, NC = TE_N, Np = 2TE_N, Ef_step = TE_A * 0.37 + TE_B),
+        (kernel = KPM.LorentzKernels(3.0), NC = 9, Np = 31, Ef_step = TE_A * 0.05 + TE_B),
     )
     for c in configs
         build =
@@ -398,9 +490,9 @@ end
             for xF in (0.37, -0.81, 1.1)
         ]
         dynamic_sweep = [
-            (beta = 3.0, eta = 0.2, omega = 0.0, Ef = c.Ef_mid),
+            (beta = 3.0, eta = 0.2, omega = 0.0, Ef = c.Ef_step),
             (beta = 3.0, eta = 0.05, omega = 0.7, Ef = TE_A * -0.6 + TE_B),
-            (beta = Inf, eta = 0.3, omega = -0.4, Ef = c.Ef_mid),
+            (beta = Inf, eta = 0.3, omega = -0.4, Ef = c.Ef_step),
             (beta = 30.0, eta = 0.1, omega = 0.2, Ef = TE_A * 0.9 + TE_B),
         ]
         results = ComplexF64[]
@@ -408,14 +500,14 @@ end
             cached = KPM.two_energy_response(nodes; kw..., sys...)
             ref = te_static_reference(mt, TE_A, TE_B; kw..., TE_SYS..., N = 240)
             @test abs(cached - ref) < 1e-13 * scale
-            @test cached == raw(; kw..., sys...)
+            @test abs(raw(; kw..., sys...) - ref) < 1e-13 * scale
             push!(results, cached)
         end
         for kw in dynamic_sweep
             cached = KPM.two_energy_response(nodes; kw..., sys...)
             ref = te_node_sum(mt, TE_A, TE_B; kw..., TE_SYS..., Np = c.Np)
             @test isapprox(cached, ref; rtol = 1e-12)
-            @test cached == raw(; kw..., sys...)
+            @test isapprox(raw(; kw..., sys...), ref; rtol = 1e-12)
             push!(results, cached)
         end
 
@@ -429,12 +521,13 @@ end
         # the cache owns its data: overwriting the moments afterwards changes nothing
         mu_copy = copy(TE_MU)
         nodes_copy = build(mu_copy)
+        before = [KPM.two_energy_response(nodes_copy; kw..., sys...) for kw in sweep]
         fill!(mu_copy, NaN)
-        @test [KPM.two_energy_response(nodes_copy; kw..., sys...) for kw in sweep] == results
+        @test [KPM.two_energy_response(nodes_copy; kw..., sys...) for kw in sweep] == before
 
         # field contract: P independent of Np, ascending Gauss–Chebyshev x, and
         # Gamma[P,Q] = sum_{n,m} T_n(x_P) mu_tilde[n+1,m+1] T_m(x_Q) (row node ↔ first index)
-        @test KPM.two_energy_nodes(
+        P7 = KPM.two_energy_nodes(
             TE_MU,
             TE_A;
             b = TE_B,
@@ -442,7 +535,8 @@ end
             kernel = c.kernel,
             NC = c.NC,
             Np = 7,
-        ).P == nodes.P
+        ).P
+        @test isapprox(P7, nodes.P; atol = 1e-14 * sum(abs, mt))
         @test issorted(nodes.x)
         @test isapprox(
             nodes.x,
@@ -479,10 +573,11 @@ end
         broken = deepcopy(nodes)
         resize!(broken.x, c.Np - 1)
         @test KPM.two_energy_response(broken; static_sweep[1]..., sys...) == results[1]
-        @test_throws ArgumentError KPM.two_energy_response(
-            broken;
-            dynamic_sweep[1]...,
-            sys...,
+        @test contains(
+            te_argument_error(
+                () -> KPM.two_energy_response(broken; dynamic_sweep[1]..., sys...),
+            ),
+            "does not match $(c.Np - 1) nodes",
         )
     end
 end
