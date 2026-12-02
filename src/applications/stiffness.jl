@@ -728,9 +728,9 @@ explicit spin with `i sigma_y Delta` pairing) every mode appears twice,
 The primary entry point is `superfluid_stiffness(...; include_diamagnetic=true)`, which evaluates superconducting and normal terms
 with common probes and a common scale (and passes its already device-resident
 scaled operator via the internal `Hs` keyword; when supplied, `Hs.a` must
-equal the requested scale). With a CUDA GPU active, an operator that cannot
-be assembled to the device (matrix-free or dense blocks) throws rather than
-mixing host and device residences.
+equal the requested scale, and it is placed like the operator). With a CUDA
+GPU active, an operator that cannot be assembled to the device (a dense `h`
+or matrix-free blocks) throws rather than mixing host and device residences.
 """
 function diamagnetic_term(
     op::BdGOperator,
@@ -781,7 +781,8 @@ function diamagnetic_term(
     # On GPU, the assembled BdG matrix moves to the device once here; the
     # kpm_1d_current workspaces and vertex transfer follow the active device
     # (a non-device-assemblable operator throws rather than mix residences).
-    # Internal callers pass an already-resident `Hs` to avoid a re-upload.
+    # Internal callers pass an already-resident `Hs` to avoid a re-upload; a
+    # supplied `Hs` is placed too, before the stability probe runs on it.
     if Hs === nothing
         Hs = ScaledOperator(_place_operator(op, dt_cplx, "diamagnetic_term"), scale, 0.0)
     else
@@ -790,6 +791,7 @@ function diamagnetic_term(
                 "diamagnetic_term: supplied Hs has a=$(Hs.a) but the requested scale is $scale",
             ),
         )
+        Hs = _place_operator(Hs, dt_cplx, "diamagnetic_term: Hs")
     end
 
     NH = 2 * op.N
@@ -989,8 +991,8 @@ With a CUDA GPU active, both moment computations (and the optional
 diamagnetic traces) run on the device: the assembled BdG matrices, vertices,
 probes, and Chebyshev workspaces are moved automatically, while scale
 estimation and the spectral reconstruction stay on the host. Operators that
-cannot be assembled to the device (matrix-free or dense blocks) throw an
-`ArgumentError` here rather than mixing host and device residences —
+cannot be assembled to the device (a dense `h` or matrix-free blocks) throw
+an `ArgumentError` here rather than mixing host and device residences —
 sparsify/assemble the blocks or run without the GPU device.
 """
 function superfluid_stiffness(

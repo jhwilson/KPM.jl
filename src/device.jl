@@ -27,7 +27,8 @@ whichcore() = !(ACTIVE_DEVICE[] isa CPUDevice)
 """
     to_device(x[, T = eltype(x)])
 
-Move the operator or array `x` to the active device with element type `T`.
+Move the operator or array `x` to the active device with element type `T`
+(real or complex floating-point).
 
 With no GPU active ([`whichcore`](@ref) is `false`) this returns `x` itself,
 whatever `x` is, and never throws. With the CUDA extension active:
@@ -36,15 +37,21 @@ whatever `x` is, and never throws. With the CUDA extension active:
   `CuSparseMatrixCSR{T}`, CUSPARSE's preferred layout. Device sparse indices
   are 32-bit (`Cint`): dimensions and nnz must stay below `typemax(Int32)`;
 - a [`BdGOperator`](@ref) with a sparse `h` and matrix `h_hole` and `D`
-  blocks is assembled with [`bdg_assemble`](@ref) and moved as one CSR
-  matrix; a [`ScaledOperator`](@ref) moves the operator it wraps;
-- an operand already on the device is returned unchanged when its element
-  type is `T`, and throws an `ArgumentError` otherwise: convert the element
-  type before uploading, e.g. `KPM.to_device(H, ComplexF64)`;
-- anything else throws an `ArgumentError`: views, `Hermitian`, `Symmetric`
-  and `Adjoint` wrappers, `BdGOperator`s with dense or matrix-free blocks,
-  and other matrix-free operators. Materialize such an operand first
-  (`sparse(x)`, `Matrix(x)`, `collect(x)`).
+  blocks (a dense matrix `D` is fine) is assembled with
+  [`bdg_assemble`](@ref) and moved as one CSR matrix;
+- a [`ScaledOperator`](@ref) moves the operator it wraps; for it, `T` and
+  its default refer to the wrapped operator's storage, so placing an
+  already-placed `ScaledOperator` returns it unchanged;
+- an operand already on the device (`CuArray`, CUSPARSE matrix) is returned
+  unchanged when its element type is `T`, and throws an `ArgumentError`
+  otherwise: convert the element type before uploading, e.g.
+  `KPM.to_device(H, ComplexF64)`. A contiguous view of a `CuArray` is itself
+  a `CuArray` and passes;
+- any other type throws an `ArgumentError`. This includes the `SubArray`,
+  `Hermitian`, `Symmetric`, `Adjoint` and `Transpose` wrappers, of host or
+  device matrices; a `BdGOperator` whose `h` is not sparse or whose `h_hole`
+  or `D` is matrix-free; and other matrix-free operators. Materialize such an
+  operand first (`sparse(x)`, `Matrix(x)`, `collect(x)`).
 
 The flag-placed entry points ([`kpm_1d!`](@ref), [`kpm_1d_current!`](@ref),
 [`kpm_2d!`](@ref), [`kpm_3d!`](@ref), the typed [`evolve`](@ref),
@@ -55,10 +62,17 @@ active they throw for an operator that cannot move. Calling it yourself
 places an operator once for reuse across calls, or for the caller-placed
 routines ([`chebyshev_action!`](@ref), [`evolve!`](@ref),
 [`bdg_channel_moments`](@ref)), which run where the operator lives. The
-moment recurrences run in `ComplexF64`, so place operators for them with
-`T = ComplexF64`. Copy a device array back to the host with `Array(x)`.
+moment recurrences run in `ComplexF64` by default, so place operators for
+them with `T = ComplexF64`; the two `kpm_1d!` methods instead place with
+`eltype(α_all)`, so a `ComplexF32` workspace takes a `ComplexF32` operator.
+Copy a device array back to the host with `Array(x)`.
 """
-to_device(x, T::Type = eltype(x)) = whichcore() ? device_transfer(ACTIVE_DEVICE[], x, T) : x
+to_device(x) = whichcore() ? device_transfer(ACTIVE_DEVICE[], x, _storage_eltype(x)) : x
+to_device(x, T::Type) = whichcore() ? device_transfer(ACTIVE_DEVICE[], x, T) : x
+
+# The element type `to_device` requests by default; a lazy wrapper defers to
+# the storage it wraps (see the `ScaledOperator` method).
+_storage_eltype(x) = eltype(x)
 
 # Device hook behind `to_device`; only reached with a non-CPU device active.
 device_transfer(dev::AbstractDevice, x, T) = throw(
@@ -90,9 +104,10 @@ function _place_operator(x, T, context::AbstractString, hint::AbstractString = "
     end
 end
 
-# Lenient transfer for probe blocks and internal data: a plain `Array` moves,
-# anything else (views, arrays already on the device) is returned unchanged.
-maybe_to_device(x::Array, T = eltype(x)) = to_device(x, T)
+# Lenient transfer for probe blocks and internal data: a plain `Array` or
+# `SparseMatrixCSC` moves, anything else (views, arrays already on the
+# device) is returned unchanged.
+maybe_to_device(x::Union{Array,SparseMatrixCSC}, T = eltype(x)) = to_device(x, T)
 maybe_to_device(x, T = eltype(x)) = x
 
 """

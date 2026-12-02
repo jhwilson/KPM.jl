@@ -427,6 +427,19 @@ end
     @test_throws ArgumentError KPM.to_device(view(Hc, :, :), ComplexF64)
     @test_throws ArgumentError KPM.to_device(Hc', ComplexF64)
     @test_throws ArgumentError KPM.to_device(Hermitian(Hd), ComplexF64)
+    # a contiguous device view is a CuArray and passes; a strided one is a SubArray
+    Md = CuArray(Matrix(Hc))
+    vc = view(Md, :, 1:4)
+    @test vc isa CuArray && KPM.to_device(vc) === vc
+    @test_throws ArgumentError KPM.to_device(view(Md, 1:2:NH, :), ComplexF64)
+    # ScaledOperator: T names the wrapped storage; re-placement is the identity
+    for T in (Float32, ComplexF32)
+        S1 = KPM.to_device(KPM.ScaledOperator(SparseMatrixCSC{T}(H), 2.0, 0.0), T)
+        @test S1.op isa CUSPARSE.CuSparseMatrixCSR{T}
+        @test KPM.to_device(S1) === S1
+    end
+    # internal data paths keep moving sparse data, as before to_device existed
+    @test KPM.maybe_to_device(H, ComplexF64) isa CUSPARSE.CuSparseMatrixCSR{ComplexF64}
 
     # BdG: sparse h assembles and moves; dense h throws; ScaledOperator recurses
     h, pos, disp = square_model(4, 4)
@@ -437,6 +450,18 @@ end
     @test S.op isa CUSPARSE.CuSparseMatrixCSR{ComplexF64}
     op_dense = KPM.BdGOperator(Matrix(h); kw...)
     @test_throws ArgumentError KPM.to_device(op_dense)
+    # a supplied Hs that cannot move is refused before any recurrence
+    @test_throws ArgumentError KPM.diamagnetic_term(
+        op,
+        pos;
+        disp = disp,
+        beta = 4.0,
+        NC = 16,
+        NR = 2,
+        volume = 16.0,
+        a = 8.0,
+        Hs = KPM.ScaledOperator(Hermitian(KPM.bdg_assemble(op)), 8.0, 0.0),
+    )
 
     # flag-placed entry points throw for an operator that cannot move ...
     mu = zeros(ComplexF64, 1, 8)

@@ -35,8 +35,17 @@ LinearAlgebra.mul!(Y::AbstractVecOrMat, A::MockResident, X::AbstractVecOrMat) =
 Base.:*(A::MockResident, X::AbstractVecOrMat) = A.data * X
 
 KPM.device_transfer(::MockDevice, x::Array, T) = Array{T}(x)
-KPM.device_transfer(::MockDevice, x::SparseMatrixCSC, T) =
-    MockResident(SparseMatrixCSC{T}(x))
+# Counts sparse uploads, so a skipped placement fails the positive tests.
+const SPARSE_UPLOADS = Ref(0)
+function KPM.device_transfer(::MockDevice, x::SparseMatrixCSC, T)
+    SPARSE_UPLOADS[] += 1
+    return MockResident(SparseMatrixCSC{T}(x))
+end
+function uploads(f)
+    SPARSE_UPLOADS[] = 0
+    result = f()
+    return result, SPARSE_UPLOADS[]
+end
 KPM.device_transfer(::MockDevice, x::MockResident, T) = KPM._keep_resident(x, T)
 KPM.device_zeros(::MockDevice, args...) = zeros(args...)
 KPM.device_rand(::MockDevice, args...) = rand(args...)
@@ -69,6 +78,20 @@ LinearAlgebra.mul!(
 ) = mul!(Y, S.A, X, α, β)
 LinearAlgebra.mul!(Y::AbstractVecOrMat, S::ShiftOperator, X::AbstractVecOrMat) =
     mul!(Y, S.A, X)
+
+# An operand whose element type cannot be computed.
+struct NoEltype end
+Base.eltype(::Type{NoEltype}) = error("NoEltype has no element type")
+
+# A matrix-free operator whose recurrence must never start.
+struct ExplodingOperator
+    n::Int
+end
+Base.size(E::ExplodingOperator, d...) = (E.n, E.n)[d...]
+LinearAlgebra.mul!(Y::AbstractVecOrMat, E::ExplodingOperator, X::AbstractVecOrMat, α::Number, β::Number) =
+    error("ExplodingOperator: recurrence ran")
+LinearAlgebra.mul!(Y::AbstractVecOrMat, E::ExplodingOperator, X::AbstractVecOrMat) =
+    error("ExplodingOperator: recurrence ran")
 
 # The ArgumentError thrown by f(), or nothing.
 function caught(f)
@@ -126,6 +149,9 @@ const UNMOVABLE = [
             @test KPM.to_device(x) === x
             @test KPM.to_device(x, ComplexF32) === x
         end
+        # the one-argument CPU call never asks for an element type
+        @test KPM.to_device(Union{}) === Union{}
+        @test KPM.to_device(NoEltype()) === NoEltype()
     end
 end
 
@@ -148,6 +174,18 @@ end
         @test err isa ArgumentError && occursin("sparse matrix h", err.msg)
         @test caught(() -> KPM.to_device(KPM.ScaledOperator(bdg_dense(), 3.0, 0.0))) isa
               ArgumentError
+        # a dense matrix D passes the gate
+        op_dense_D = KPM.BdGOperator(BDG_H; BDG_KW..., Delta = nothing, D = Matrix{ComplexF64}(0.2I, 4, 4))
+        @test KPM.to_device(op_dense_D) isa MockResident{ComplexF64}
+
+        # ScaledOperator: T names the wrapped storage, so re-placement is the identity
+        for T in (Float32, ComplexF32)
+            S1 = KPM.to_device(KPM.ScaledOperator(SparseMatrixCSC{T}(CHAIN), 2.0, 0.0), T)
+            @test S1.op isa MockResident{T}
+            @test KPM.to_device(S1) === S1
+            @test KPM.to_device(S1, T) === S1
+            @test caught(() -> KPM.to_device(S1, ComplexF64)) isa ArgumentError
+        end
 
         for (kind, x, msg) in UNMOVABLE
             err = caught(() -> KPM.to_device(x, ComplexF64))
@@ -157,9 +195,17 @@ end
         err = caught(() -> KPM.to_device(x -> 2x))
         @test err isa ArgumentError && occursin("materialize it first", err.msg)
 
-        # the lenient internal path moves plain arrays only
+        # the lenient internal path moves plain arrays and sparse matrices
+        # (data, not operators) and leaves anything else where it is
         @test KPM.maybe_to_device(view(PSI, :, 1:1)) isa SubArray
-        @test KPM.maybe_to_device(CHAIN) === CHAIN
+        @test KPM.maybe_to_device(CHAIN) isa MockResident{Float64}
+        @test KPM.maybe_to_device(CHAIN, ComplexF64) isa MockResident{ComplexF64}
+        @test KPM.maybe_to_device(Hermitian(CHAIN)) isa Hermitian
+        @test KPM.maybe_to_device(Hd) === Hd
+        sparse_moments = sparse(ComplexF64[1 0 0; 0 0.5 0; 0 0 0.25])
+        @test KPM.mu2D_apply_kernel_and_h(sparse_moments, 3, KPM.JacksonKernel; dims = Int[]) isa
+              MockResident{ComplexF64}
+        @test KPM.maybe_to_device(sparse(PSI)) isa MockResident{ComplexF64}
     end
 end
 
@@ -225,6 +271,8 @@ typed_calls(h) = [
                     ("kpm_2d!: Jα", () -> kpm2(CHAIN, x, CURRENT)),
                     ("kpm_2d!: Jβ", () -> kpm2(CHAIN, CURRENT, x)),
                     ("kpm_3d!: H", () -> kpm3(x, CURRENT, CURRENT, CURRENT)),
+                    ("kpm_3d!: Jα", () -> kpm3(CHAIN, x, CURRENT, CURRENT)),
+                    ("kpm_3d!: Jβ", () -> kpm3(CHAIN, CURRENT, x, CURRENT)),
                     ("kpm_3d!: Jγ", () -> kpm3(CHAIN, CURRENT, CURRENT, x)),
                 ]
                 for (context, f) in calls
@@ -360,7 +408,9 @@ end
         @test kpm1lr(CHAIN) ≈ ref1lr
         @test kpm1c(CHAIN, CURRENT) ≈ ref1c
         @test kpm2(CHAIN, CURRENT, CURRENT) ≈ ref2
-        @test kpm3(CHAIN, CURRENT, CURRENT, CURRENT) ≈ ref3
+        μ3, n3 = uploads(() -> kpm3(CHAIN, CURRENT, CURRENT, CURRENT))
+        @test μ3 ≈ ref3
+        @test n3 == 4
         # an operator placed once, as a resident ComplexF64 operand
         Hd = KPM.to_device(CHAIN, ComplexF64)
         @test kpm2(Hd, CURRENT, CURRENT) ≈ ref2
@@ -368,15 +418,11 @@ end
             @test f() ≈ ref
         end
         # dc_long materializes with sparse() first: a Hermitian H is accepted
-        @test KPM.dc_long(
-            Hermitian(CHAIN),
-            CURRENT,
-            2.0,
-            [NC],
-            NR,
-            NH;
-            psi_in = copy(PSI),
-        ) ≈ ref_dc
+        dc, ndc = uploads(
+            () -> KPM.dc_long(Hermitian(CHAIN), CURRENT, 2.0, [NC], NR, NH; psi_in = copy(PSI)),
+        )
+        @test dc ≈ ref_dc
+        @test ndc == 2
     end
 end
 
@@ -406,8 +452,37 @@ end
         @test op.Δ == ref_dense.Δ && op.n == ref_dense.n
         # an assemblable operator runs on the placed (assembled) matrix
         op_s = bdg_sparse()
-        KPM.bdg_solve!(op_s; scf_kw...)
+        res_s, nscf = uploads(() -> KPM.bdg_solve!(op_s; scf_kw...))
         @test op_s.Δ ≈ op_ref.Δ atol = 1e-10
+        @test nscf == res_s.iterations   # one assembled upload per iteration
+        # a supplied Hs is placed before the stability probe can run on it
+        bad_Hs = KPM.ScaledOperator(ExplodingOperator(8), 4.0, 0.0)
+        err = caught(
+            () -> KPM.diamagnetic_term(
+                bdg_sparse(),
+                BDG_POS;
+                disp = BDG_DISP,
+                beta = 4.0,
+                NC = 16,
+                NR = 2,
+                volume = 4.0,
+                a = 4.0,
+                Hs = bad_Hs,
+            ),
+        )
+        @test err isa ArgumentError
+        @test startswith(err.msg, "diamagnetic_term: Hs: ")
+        @test occursin("ExplodingOperator", err.msg)
+        dia_kw = (disp = BDG_DISP, beta = 4.0, NC = 16, NR = 2, volume = 4.0, a = 4.0)
+        dia_ref = KPM.diamagnetic_term(bdg_sparse(), BDG_POS; dia_kw..., rng = Xoshiro(5))
+        good_Hs = KPM.to_device(KPM.ScaledOperator(bdg_sparse(), 4.0, 0.0))
+        @test KPM.diamagnetic_term(
+            bdg_sparse(),
+            BDG_POS;
+            dia_kw...,
+            rng = Xoshiro(5),
+            Hs = good_Hs,
+        ) ≈ dia_ref rtol = 1e-12
         stiff = KPM.superfluid_stiffness(bdg_sparse(), BDG_POS, q; stiff_kw()...)
         @test stiff.Pi_SC ≈ stiff_ref.Pi_SC rtol = 1e-10
         @test stiff.Pi_N ≈ stiff_ref.Pi_N rtol = 1e-10

@@ -33,8 +33,11 @@ LinearAlgebra.mul!(Y::AbstractVecOrMat, S::ScaledOperator, X::AbstractVecOrMat) 
 # Workspaces follow the residence of the wrapped operator.
 to_device_of(S::ScaledOperator, x) = to_device_of(S.op, x)
 device_zeros_of(S::ScaledOperator, T::Type, dims...) = device_zeros_of(S.op, T, dims...)
+# `T` names the wrapped operator's storage, not `eltype(S)` (which promotes to
+# at least Float64), so placing an already-placed operator is the identity.
 device_transfer(dev::AbstractDevice, S::ScaledOperator, T) =
     ScaledOperator(device_transfer(dev, S.op, T), S.a, S.b)
+_storage_eltype(S::ScaledOperator) = _storage_eltype(S.op)
 
 """
     spectral_radius(op; tol=1e-4, maxiter=300, miniter=32, restarts=2,
@@ -1529,12 +1532,12 @@ parameters are warned about but allowed. Restart cannot be
 combined with `target_filling` because the outer bisection state is not
 checkpointed.
 
-With a CUDA GPU active and a sparse `h` with matrix `D` blocks, each
-iteration bakes the current fields into a fresh assembled device operator
-([`bdg_assemble`](@ref)) and runs the power iteration and moment recurrence
-on the GPU; fields, mixing, and checkpoints stay on the host. Operators that
-cannot be assembled to the device (matrix-free or dense blocks) run entirely
-on the host.
+With a CUDA GPU active and a sparse `h` with matrix `h_hole` and `D` blocks,
+each iteration bakes the current fields into a fresh assembled device
+operator ([`bdg_assemble`](@ref)) and runs the power iteration and moment
+recurrence on the GPU; fields, mixing, and checkpoints stay on the host.
+Operators that cannot be assembled to the device (a dense `h` or
+matrix-free blocks) run entirely on the host.
 """
 function bdg_solve!(
     op::BdGOperator;

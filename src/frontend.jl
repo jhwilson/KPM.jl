@@ -792,8 +792,9 @@ as the sum-rule reference for a reconstructed spectral function.
 spectral_weights(m::GreenMoments) = m.mu[1, :]
 
 const _TYPED_PLACEMENT_HINT =
-    ". An operator that cannot move runs on the host through the caller-placed " *
-    "KPM.evolve! or KPM.chebyshev_action!, which follow the operator's residence"
+    ". A host operator that cannot move (a wrapper or a matrix-free operator) runs " *
+    "on the host through the caller-placed KPM.evolve! or KPM.chebyshev_action!; " *
+    "pass a device matrix unwrapped, with both triangles stored"
 
 """
     evolve(h::RescaledHamiltonian, psi0, t::Real; NC=0, tol=1e-12, check_every=16, verbose=0)
@@ -818,11 +819,11 @@ vector. Returns a plain host array of states, dropping singleton axes:
 `NH`, `NH × NR`, `NH × NT`, or `NH × NR × NT`. All requested times share one
 Chebyshev recurrence with `NT` accumulators (`NT` extra state blocks of
 memory; loop over scalar calls instead if that is the binding constraint).
-`h.H` is placed on the active device with [`to_device`](@ref) and the
-workspaces follow it. With a GPU active, an `h.H` that cannot move (a
-`Hermitian`/`Symmetric` wrapper, a view, a matrix-free operator) throws an
-`ArgumentError`; [`evolve!`](@ref) takes such an operator directly and runs
-where it lives. Propagation
+`h.H` is placed on the active device with [`to_device`](@ref), and the
+workspaces are allocated where the placed operator lives. With a GPU active,
+an `h.H` that cannot move (a `SubArray`, `Hermitian` or `Symmetric` wrapper,
+a matrix-free operator) throws an `ArgumentError`; for such a host operator,
+[`evolve!`](@ref) runs it on the host. Propagation
 is rejected by the relative stability guard of [`chebyshev_action!`](@ref)
 when the recurrence grows unstably in the propagated states (a symptom of a
 rescaled spectrum outside the Chebyshev domain; the guard sees only the
@@ -883,10 +884,11 @@ deliberately **not** idempotent — a Fermi–Dirac operator, not a subspace
 projector. Coefficients come from [`fermi_coefficients`](@ref) (see there
 for the required-`NC` policy and kernel choice), the action from
 [`chebyshev_action!`](@ref), which also supplies the recurrence stability
-guard. `h.H` is placed on the active device with [`to_device`](@ref); with a
-GPU active, an `h.H` that cannot move throws an `ArgumentError`, and
-[`chebyshev_action!`](@ref) with these coefficients takes such an operator
-directly and runs where it lives.
+guard. `h.H` is placed on the active device with [`to_device`](@ref), and
+the workspaces are allocated where the placed operator lives; with a GPU
+active, an `h.H` that cannot move throws an `ArgumentError`, and for such a
+host operator [`chebyshev_action!`](@ref) with these coefficients runs it on
+the host.
 """
 function fermi_projector(
     h::RescaledHamiltonian,
