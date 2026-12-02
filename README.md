@@ -212,10 +212,11 @@ KPM.whichcore()   # true when the GPU path is active
 
 With the GPU active, entry points such as `kpm_1d`, `kpm_2d` and the typed
 front end move sparse and dense matrices to the device themselves, and throw
-an `ArgumentError` for an operator that cannot move (a view, a `Hermitian`
-wrapper, a matrix-free operator). Materialize such an operator with
-`sparse(H)` or `Matrix(H)`, or pass it to `chebyshev_action!` or `evolve!`,
-which run where the operator lives. `KPM.to_device(H, ComplexF64)` places an
+an `ArgumentError` for an operator that cannot move: a `SubArray`,
+`Hermitian` or `Adjoint` wrapper, or a matrix-free operator. (A contiguous
+view of a `CuArray` is itself a `CuArray` and moves.) Materialize such an
+operator with `sparse(H)` or `Matrix(H)`, or, for a host operator, pass it
+to `chebyshev_action!` or `evolve!`, which run it on the host. `KPM.to_device(H, ComplexF64)` places an
 operator once for reuse; `Array(x)` copies a device array back.
 
 ## History and credits

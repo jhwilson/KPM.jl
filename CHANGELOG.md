@@ -138,15 +138,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   forms that call them, the typed `evolve`, `fermi_projector`,
   `chern_marker`, `chern_marker_region`, and `superfluid_stiffness` and
   `diamagnetic_term`) throw an `ArgumentError` for an operator that cannot
-  move to the device: a view, a `Hermitian`, `Symmetric` or `Adjoint`
-  wrapper, a `BdGOperator` with dense or matrix-free blocks, or another
-  matrix-free operator. The typed `evolve`, `fermi_projector` and Chern
-  markers previously ran such an operator on the host, which `evolve!` and
-  `chebyshev_action!` still do; the moment routines previously combined it
-  with device workspaces. An operator already on the device whose element
-  type differs from the one the routine computes in (`ComplexF64`) now throws
-  instead of being used as is. `bdg_solve!` still runs an operator it cannot
-  place on the host.
+  move to the device: a `SubArray`, `Hermitian`, `Symmetric` or `Adjoint`
+  wrapper (of a host or device matrix; a contiguous view of a `CuArray` is a
+  `CuArray` and moves), a `BdGOperator` whose `h` is not sparse or whose
+  `h_hole` or `D` is matrix-free, or another matrix-free operator. The typed
+  `evolve`, `fermi_projector` and Chern markers previously ran such a host
+  operator on the host, which `evolve!` and `chebyshev_action!` still do;
+  the moment routines previously combined it with device workspaces. An
+  operator already on the device whose element type differs from the one the
+  routine computes in (`ComplexF64` by default; `eltype(α_all)` for the two
+  `kpm_1d!` methods) now throws instead of being used as is. `bdg_solve!`
+  still runs an operator it cannot place on the host.
 
 ### Removed
 

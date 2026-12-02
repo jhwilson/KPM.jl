@@ -358,11 +358,11 @@ With a CUDA GPU active, `bdg_solve!` and `superfluid_stiffness` run their
 Chebyshev recurrences on the device: the operator is assembled into one
 sparse BdG matrix (`bdg_assemble`) and moved to the GPU, while fields,
 mixing, checkpoints, and spectral reconstruction stay on the host.  This
-requires a sparse `h` and matrix `D` blocks; operators that cannot be
-assembled to the device (matrix-free or dense blocks) run entirely on the
-CPU in `bdg_solve!`, and throw in `superfluid_stiffness`/`diamagnetic_term`
-and the other flag-placed entry points (whose workspaces follow the globally
-active device). `KPM.to_device(op)` places an operator yourself, for example
+requires a sparse `h` and matrix `h_hole` and `D` blocks (a dense matrix
+`D` is fine); other operators (a dense `h`, matrix-free blocks) run entirely
+on the CPU in `bdg_solve!`, and throw in
+`superfluid_stiffness`/`diamagnetic_term` (whose workspaces follow the
+globally active device) and the other flag-placed entry points. `KPM.to_device(op)` places an operator yourself, for example
 for `bdg_channel_moments`.
 
 ```@docs; canonical=false
