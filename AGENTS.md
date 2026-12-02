@@ -41,11 +41,19 @@ downward:
 
 1. **`src/device.jl`** — CPU/GPU indirection. A single
    `ACTIVE_DEVICE::Ref{AbstractDevice}` is set once by the CUDA extension's
-   `__init__` (when `CUDA.functional()`); the main workspaces and transfers go
-   through `maybe_to_device` / `maybe_to_host` / `maybe_on_device_zeros` /
-   `maybe_on_device_rand`, which dispatch on it. Not everything is
-   device-generic: several paths allocate host arrays on purpose, and
-   `maybe_to_device` never moves `SubArray`s.
+   `__init__` (when `CUDA.functional()`). Operators are placed with the
+   public `to_device(x[, T])`: the identity on CPU; with a device active, the
+   hook `device_transfer(dev, x, T)` moves `Array`/`SparseMatrixCSC`,
+   assembles sparse-`h` `BdGOperator`s, recurses through `ScaledOperator`,
+   returns resident operands of matching eltype, and **throws** for anything
+   else (views, `Hermitian`/`Adjoint` wrappers, matrix-free operators,
+   resident operands of another eltype). Flag-placed entry points call it
+   through `_place_operator`, which names the call site in the error. Probe
+   blocks and internal vectors use the lenient internal `maybe_to_device` (a
+   plain `Array` moves, anything else is returned unchanged, so `SubArray`s
+   never move); workspaces `maybe_on_device_zeros`/`maybe_on_device_rand`;
+   results `maybe_to_host`. Not everything is device-generic: several paths
+   allocate host arrays on purpose.
 2. **`src/utils/`** — the Chebyshev three-term recurrence
    (`chebyshev_iteration.jl`: `ψᵢ = 2Hψᵢ₋₁ − ψᵢ₋₂` over ring-buffer
    workspaces; on CPU threaded over probe columns with fused 5-arg `mul!`),
@@ -76,10 +84,11 @@ downward:
    stateful result objects.
 
 **GPU extension pattern** (`ext/KPMCUDAExt.jl`): the extension adds methods on
-CUDA-specific types only — `KPM.to_device`/`KPM.device_zeros` on `CUDADevice`,
-`KPM.chebyshev_iter_single` on `CuArray` (fused 5-arg `mul!`) — never
-overwriting base-package methods, so it precompiles cleanly. Write new compute
-paths against the `maybe_*` device helpers, but GPU support is not automatic —
+CUDA-specific types only — `KPM.device_transfer`/`KPM.device_zeros` on
+`CUDADevice`, `KPM.chebyshev_iter_single` on `CuArray` (fused 5-arg `mul!`) —
+never overwriting base-package methods, so it precompiles cleanly. Write new
+compute paths against `to_device` for operators and the `maybe_*` helpers for
+data, but GPU support is not automatic —
 audit every allocation, view, `mul!`, and reduction, and expect to add
 CUDA-specialized methods in the extension. Known GPU limits:
 `Hermitian`-wrapped CuSparse `mul!` multiplies only the stored triangle (why
@@ -98,9 +107,12 @@ every iteration to bake in the updated fields. Only operators with sparse `h`
 and matrix `D` blocks are device-assemblable (dense `h` would sparsify into a
 near-full matrix): non-assemblable operators silently stay on the CPU in the
 SCF path (whose workspaces follow the *operator's* residence via
-`to_device_of`/`device_zeros_of`), but **throw** in
-`superfluid_stiffness`/`diamagnetic_term`, whose `kpm_2d!`/`kpm_1d_current!`
+`to_device_of`/`device_zeros_of`), but **throw** through `to_device` in every
+flag-placed entry point (`superfluid_stiffness`/`diamagnetic_term`, the
+`kpm_*!` routines, typed `evolve`/`fermi_projector`/`chern_marker*`), whose
 workspaces follow the global device flag and would otherwise mix residences.
+The BdG and `ScaledOperator` `device_transfer` methods live in the base
+package (`bdg.jl`), written against `AbstractDevice`.
 `bdg_channel_moments` extraction is gather/scatter-based so one code path
 serves both devices. Checkpoints, fields, and mixing always live on the host.
 Device sparse indices are 32-bit (CUSPARSE `Cint`): dimensions and nnz must

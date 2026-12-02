@@ -17,7 +17,10 @@ This package is currently unregistered. Install the latest version directly from
 
 Notes:
 
-- The optional GPU extension supports CUDA.jl version 5.
+- The optional GPU extension supports CUDA.jl version 5. With a GPU active,
+  the entry points that place their own operators move them with
+  [`to_device`](@ref) and throw an `ArgumentError` for an operator that
+  cannot move; see there for what moves.
 - After installation import with:
 
 ```julia
@@ -358,7 +361,9 @@ mixing, checkpoints, and spectral reconstruction stay on the host.  This
 requires a sparse `h` and matrix `D` blocks; operators that cannot be
 assembled to the device (matrix-free or dense blocks) run entirely on the
 CPU in `bdg_solve!`, and throw in `superfluid_stiffness`/`diamagnetic_term`
-(whose workspaces follow the globally active device).
+and the other flag-placed entry points (whose workspaces follow the globally
+active device). `KPM.to_device(op)` places an operator yourself, for example
+for `bdg_channel_moments`.
 
 ```@docs; canonical=false
 BdGOperator
@@ -758,7 +763,8 @@ change without notice.
 
 - Setup:
   - `normalizeH` (raw rescaling), `spectral_radius`, `random_phase_vectors`
-  - `whichcore` (whether the GPU path is active)
+  - `whichcore` (whether the GPU path is active), `to_device` (place an
+    operator on the active device; `Array(x)` copies back)
 
 For details see the API reference below.
 
