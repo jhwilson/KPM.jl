@@ -39,7 +39,7 @@ end
     evolution_order(a, t; tol=1e-12, NC_min=8, NC_cap=10_000_000)
 
 Smallest Chebyshev order `NC >= NC_min` whose dropped time-evolution tail
-``2\\sum_{m \\ge NC}|J_m(a t)|`` ([`evolution_tail`](@ref), a rigorous
+``2\\sum_{m \\ge NC}|J_m(a t)|`` (`evolution_tail`, a rigorous
 truncation bound) is below `tol`. Past ``n \\approx |a t|`` the terms decay
 superexponentially, so the search costs ``O(|a t|^{1/3})`` Bessel
 evaluations beyond the turning point. Throws when the required order would
@@ -97,7 +97,7 @@ The Bessel argument keeps the sign of `t`: ``J_n(-z) = (-1)^n J_n(z)``
 combines with ``(-i)^n`` to the complex conjugate, so reverse propagation
 needs no special-casing. `NC=0` (default) selects the order adaptively via
 [`evolution_order`](@ref); a caller-fixed `NC` whose dropped tail
-`tail[k] = 2 Σ_{m≥NC} |J_m(a t_k)|` ([`evolution_tail`](@ref), a rigorous
+`tail[k] = 2 Σ_{m≥NC} |J_m(a t_k)|` (`evolution_tail`, a rigorous
 truncation bound) exceeds `tol` triggers a warning.
 """
 function evolution_coefficients(
@@ -147,7 +147,7 @@ end
 Raw propagation path: fill `out[:, :, k]` with
 ``e^{-i(a H_{\\rm norm} + bI) t_k}`` `psi0` for every `t_k` in `ts`, sharing
 one Chebyshev recurrence across all times ([`chebyshev_action!`](@ref) with
-the [`evolution_coefficients`](@ref) table). `H_norm` must already be
+the `evolution_coefficients` table). `H_norm` must already be
 rescaled and resident where the caller wants the recurrence to run; `out`
 must follow its residence. Prefer the typed [`evolve`](@ref) front end.
 """

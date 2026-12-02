@@ -33,6 +33,11 @@ LinearAlgebra.mul!(Y::AbstractVecOrMat, S::ScaledOperator, X::AbstractVecOrMat) 
 # Workspaces follow the residence of the wrapped operator.
 to_device_of(S::ScaledOperator, x) = to_device_of(S.op, x)
 device_zeros_of(S::ScaledOperator, T::Type, dims...) = device_zeros_of(S.op, T, dims...)
+# `T` names the wrapped operator's storage, not `eltype(S)` (which promotes to
+# at least Float64), so placing an already-placed operator is the identity.
+device_transfer(dev::AbstractDevice, S::ScaledOperator, T) =
+    ScaledOperator(device_transfer(dev, S.op, T), S.a, S.b)
+_storage_eltype(S::ScaledOperator) = _storage_eltype(S.op)
 
 """
     spectral_radius(op; tol=1e-4, maxiter=300, miniter=32, restarts=2,
@@ -49,8 +54,8 @@ for certified bounds and runtime guards.
 
 `op` may be device-resident (e.g. the assembled BdG matrix moved to GPU); the
 iteration then runs on the device. `v0` must always be a host vector, and the
-returned vector lives on the operator's device (`maybe_to_host` it before
-serializing).
+returned vector lives on the operator's device (copy it to the host with
+`Array` before serializing).
 """
 function spectral_radius(
     op;
@@ -131,9 +136,10 @@ both `D` and `adjoint(D)`; the `Delta` keyword remains as an onsite
 compatibility shorthand and constructs `Diagonal(Delta)`. The matrix-free
 action itself is host-only; with a CUDA GPU active, the BdG compute paths
 instead run on the assembled sparse matrix ([`bdg_assemble`](@ref)) moved to
-the device, which requires assembled matrix blocks — operators with
-matrix-free blocks stay on the host. This reduced convention supports two
-hole-block conventions:
+the device ([`to_device`](@ref)), which requires a sparse `h` and matrix
+`h_hole` and `D` blocks. Other operators stay on the host in
+[`bdg_solve!`](@ref) and make the flag-placed entry points throw. This reduced
+convention supports two hole-block conventions:
 
   - `hole_convention=:intervalley` (the default) uses `hole = -ξ`, hence the
     same `h` in both blocks, and presumes `h_{-K}^* = h_K`. For matrix inputs a
@@ -358,7 +364,7 @@ action of `op`:
             [ adjoint(D)              -(h_hole - (mu + U n / 2) I) ]
 
 Requires assembled matrix blocks (`h`, `h_hole`, `D`); matrix-free blocks
-throw. This is the operator the CUDA extension moves to the device: the GPU
+throw. This is the operator [`to_device`](@ref) moves to the device: the GPU
 BdG paths run standard sparse `mul!` on the assembled matrix rather than the
 blockwise matrix-free action.
 """
@@ -375,28 +381,23 @@ function bdg_assemble(op::BdGOperator)
     return [xi D; _as_sparse_cplx(adjoint(D)) hole]
 end
 
-"""
-    _device_operator(op::BdGOperator, caller) -> op or device operator
+# Device placement needs an assembled operator with a sparse `h`: blockwise
+# matrix-free mul! would need strided CUSPARSE views, and a dense `h` would
+# become a near-full sparse matrix, rebuilt every SCF iteration.
+_bdg_device_assemblable(op::BdGOperator) =
+    _bdg_assemblable(op) && getfield(op, :h) isa AbstractSparseMatrix
 
-Move `op` to the active device, but *error* instead of silently mixing
-residences: the two-point KPM routines (`kpm_2d!`, `kpm_1d_current!`)
-allocate their workspaces from the globally active device, so a host
-operator cannot flow through them while a GPU is active. The SCF path does
-not use this guard — its workspaces follow the operator's residence, so the
-silent host fallback there is consistent. Note the device conversion uses
-32-bit sparse indices (CUSPARSE `Cint`), so dimensions and nnz must stay
-below `typemax(Int32)`.
-"""
-function _device_operator(op::BdGOperator, caller::AbstractString)
-    op_dev = maybe_to_device(op)
-    if whichcore() && op_dev === op
-        throw(
-            ArgumentError(
-                "$caller: the active GPU device requires a device-assemblable operator (sparse matrix h and matrix D blocks); matrix-free or dense blocks would mix host and device residences here — sparsify/assemble the blocks or deactivate the GPU",
-            ),
-        )
-    end
-    return op_dev
+function device_transfer(dev::AbstractDevice, op::BdGOperator, T)
+    _bdg_device_assemblable(op) || throw(
+        ArgumentError(
+            "KPM.to_device: a BdGOperator moves to the device only with a sparse " *
+            "matrix h and matrix h_hole and D blocks (it is assembled with " *
+            "bdg_assemble); got h::$(typeof(getfield(op, :h))), " *
+            "D::$(typeof(getfield(op, :D))). Sparsify the blocks or run without the " *
+            "GPU device",
+        ),
+    )
+    return device_transfer(dev, bdg_assemble(op), T)
 end
 
 """
@@ -656,8 +657,9 @@ must occur in `sites`.
 
 Workspaces and the gather-based moment extraction follow the residence of
 `Hs`: pass a host operator for CPU execution or a device-resident assembled
-operator (`ScaledOperator(maybe_to_device(op), a, 0.0)`) to run the recurrence
-on the GPU. The returned moment matrices are always host arrays.
+operator to run the recurrence on the GPU: `ScaledOperator(KPM.to_device(op),
+a, 0.0)` runs on the assembled matrix placed by [`to_device`](@ref). The
+returned moment matrices are always host arrays.
 """
 function bdg_channel_moments(
     Hs,
@@ -1509,8 +1511,10 @@ function _bdg_scf_driver!(
             end
             # With a GPU active, the fields updated last iteration are baked
             # into a fresh assembled device operator; power iteration and the
-            # moment recurrence both run on it. On CPU this is `op` itself.
-            op_run = maybe_to_device(op)
+            # moment recurrence both run on it. On CPU this is `op` itself, and
+            # an operator that cannot be placed stays on the host with every
+            # workspace following it.
+            op_run = _bdg_device_assemblable(op) ? to_device(op) : op
             rad, v_power_new = spectral_radius(op_run; v0 = v_power)
             rad > 0 ||
                 throw(ArgumentError("bdg_solve!: BdG operator has zero spectral radius"))
@@ -1683,12 +1687,12 @@ parameters are warned about but allowed. Restart cannot be
 combined with `target_filling` because the outer bisection state is not
 checkpointed.
 
-With a CUDA GPU active and a sparse `h` with matrix `D` blocks, each
-iteration bakes the current fields into a fresh assembled device operator
-([`bdg_assemble`](@ref)) and runs the power iteration and moment recurrence
-on the GPU; fields, mixing, and checkpoints stay on the host. Operators that
-cannot be assembled to the device (matrix-free or dense blocks) run entirely
-on the host.
+With a CUDA GPU active and a sparse `h` with matrix `h_hole` and `D` blocks,
+each iteration bakes the current fields into a fresh assembled device
+operator ([`bdg_assemble`](@ref)) and runs the power iteration and moment
+recurrence on the GPU; fields, mixing, and checkpoints stay on the host.
+Operators that cannot be assembled to the device (a dense `h` or
+matrix-free blocks) run entirely on the host.
 """
 bdg_solve!(op::BdGOperator; kwargs...) = _bdg_solve!(op, nothing; kwargs...)
 

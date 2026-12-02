@@ -17,7 +17,10 @@ This package is currently unregistered. Install the latest version directly from
 
 Notes:
 
-- The optional GPU extension supports CUDA.jl version 5.
+- The optional GPU extension supports CUDA.jl version 5. With a GPU active,
+  the entry points that place their own operators move them with
+  [`to_device`](@ref) and throw an `ArgumentError` for an operator that
+  cannot move; see there for what moves.
 - After installation import with:
 
 ```julia
@@ -355,10 +358,12 @@ With a CUDA GPU active, `bdg_solve!` and `superfluid_stiffness` run their
 Chebyshev recurrences on the device: the operator is assembled into one
 sparse BdG matrix (`bdg_assemble`) and moved to the GPU, while fields,
 mixing, checkpoints, and spectral reconstruction stay on the host.  This
-requires a sparse `h` and matrix `D` blocks; operators that cannot be
-assembled to the device (matrix-free or dense blocks) run entirely on the
-CPU in `bdg_solve!`, and throw in `superfluid_stiffness`/`diamagnetic_term`
-(whose workspaces follow the globally active device).
+requires a sparse `h` and matrix `h_hole` and `D` blocks (a dense matrix
+`D` is fine); other operators (a dense `h`, matrix-free blocks) run entirely
+on the CPU in `bdg_solve!`, and throw in
+`superfluid_stiffness`/`diamagnetic_term` (whose workspaces follow the
+globally active device) and the other flag-placed entry points. `KPM.to_device(op)` places an operator yourself, for example
+for `bdg_channel_moments`.
 
 ```@docs; canonical=false
 BdGOperator
@@ -545,11 +550,12 @@ Key properties, pinned by the test suite against dense `exp(-iHt)`:
   of a rescaled spectrum outside the Chebyshev domain. The guard watches the
   propagated probe subspace, not the full spectrum.
 
-The evolution front end is built on the internal coefficient-accumulating
+The evolution front end is built on the coefficient-accumulating
 matrix-function action ``f(H)|V\rangle = \sum_n c_n T_n(H_{\mathrm{norm}})|V\rangle``
-(`KPM.chebyshev_action!`), shared with the Fermi projector below and
-forthcoming filter applications; public APIs expose the physical operation,
-not the accumulator.
+(`KPM.chebyshev_action!`), shared with the Fermi projector below. It is
+public: use it directly for any `f(H)` applied to vectors that has no
+dedicated front end, supplying fully formed Chebyshev coefficients (the
+action applies no kernel and no ``(2 - \delta_{n0})`` factor).
 
 ```@docs; canonical=false
 evolve
@@ -693,7 +699,10 @@ LorentzKernels
 
 ## API overview
 
-Below is a concise list of the main public APIs provided by the package.
+The names below are the supported API, listed in `KPM.PUBLIC_NAMES` and
+declared `public` on Julia 1.11 and later. The package exports nothing, so
+call them as `KPM.name`. Any other name in the module is internal and may
+change without notice.
 
 - Typed front end (recommended):
   - `rescale` → `RescaledHamiltonian` (`fixed_a`, `fixed_b` for a
@@ -726,11 +735,14 @@ Below is a concise list of the main public APIs provided by the package.
 
 - DOS / LDOS / Green functions:
   - `dos`, `dos0`
-  - `ldos_mu`
   - `greens`, `ldos`, `spectral_function` (raw moments and `GreenMoments`)
 
+- Matrix-function action:
+  - `chebyshev_action`, `chebyshev_action!` (`f(H)` applied to a block of
+    vectors from caller-supplied Chebyshev coefficients)
+
 - Unitary evolution:
-  - `evolve` (typed; adaptive `NC` via `evolution_order`)
+  - `evolve`, `evolve!` (typed; adaptive `NC` via `evolution_order`)
 
 - Fermi projector / local Chern marker:
   - `fermi_projector` (typed; coefficients via `fermi_coefficients`)
@@ -749,12 +761,14 @@ Below is a concise list of the main public APIs provided by the package.
 - Kernels:
   - `JacksonKernel`, `LorentzKernels`
 
-- Utilities and device helpers:
-  - `wrapAdd`, `normalizeH`, `isNotBoundary`, `timestamp`
-  - device helpers: `whichcore`, `maybe_to_device`, `maybe_to_host`, `maybe_on_device_rand`, `maybe_on_device_zeros`
+- Setup:
+  - `normalizeH` (raw rescaling), `spectral_radius`, `random_phase_vectors`
+  - `whichcore` (whether the GPU path is active), `to_device` (place an
+    operator on the active device; `Array(x)` copies back)
 
-For more details see the full API reference below.
+For details see the API reference below.
 
 ```@autodocs
 Modules = [KPM]
+Filter = x -> any(name -> getfield(KPM, name) === x, KPM.PUBLIC_NAMES)
 ```

@@ -22,7 +22,12 @@ Build it with [`two_energy_nodes`](@ref). Fields:
 
 `Gamma` depends only on the moments, `NC`, the kernel, and `Np`, and is only
 meaningful on the grid `x` it was contracted on; `P` does not depend on `Np`.
-Treat the arrays as read-only. Everything is stored in double precision.
+Treat the arrays as read-only. Everything is stored in double precision. The
+constructor checks only the array shapes and that `a` and `NH` are positive;
+it cannot verify the provenance of the arrays, and a mismatch in the fields
+the chosen branch uses (`P` for `eta == 0`; `Gamma` and `x` for `eta > 0`) can
+silently give an incorrect response, so build caches with
+[`two_energy_nodes`](@ref).
 """
 struct TwoEnergyNodes
     Gamma::Matrix{ComplexF64}
@@ -130,7 +135,14 @@ For `eta > 0` it is the node sum
     Pi = (g_J NH / (volume Np^2)) sum_{P,Q} Gamma[P,Q] F(E_P, E_Q),
 
 with `F = (f_P - f_Q) / (omega + E_P - E_Q + i eta)`, at cost `O(Np^2)` and no
-`Np × Np` allocation.
+`Np × Np` allocation. For `omega == 0` and finite `beta`, as `eta → 0` at
+fixed `Np` the sum tends to its off-diagonal (`P ≠ Q`) part, which lacks the
+diagonal of the node quadrature of the static integral,
+`(g_J NH / (volume Np^2)) sum_P Gamma[P,P] f'(E_P)`; for fixed moments that
+omitted term is `O(1/Np)`, separate from the ordinary quadrature error of the
+grid. Where `omega + E_P - E_Q` can come close to zero, the width-`eta` kernel
+is resolved when `eta` is large compared with the local node spacing; the
+band-centre spacing `π a / Np` is a guide for this, not a necessary condition.
 
 For `eta == 0`, which requires `omega == 0` and finite `beta`, it is the
 continuum double integral of the kernel-improved polynomial against the Fermi
@@ -728,9 +740,9 @@ explicit spin with `i sigma_y Delta` pairing) every mode appears twice,
 The primary entry point is `superfluid_stiffness(...; include_diamagnetic=true)`, which evaluates superconducting and normal terms
 with common probes and a common scale (and passes its already device-resident
 scaled operator via the internal `Hs` keyword; when supplied, `Hs.a` must
-equal the requested scale). With a CUDA GPU active, an operator that cannot
-be assembled to the device (matrix-free or dense blocks) throws rather than
-mixing host and device residences.
+equal the requested scale, and it is placed like the operator). With a CUDA
+GPU active, an operator that cannot be assembled to the device (a dense `h`
+or matrix-free blocks) throws rather than mixing host and device residences.
 """
 function diamagnetic_term(
     op::BdGOperator,
@@ -781,15 +793,17 @@ function diamagnetic_term(
     # On GPU, the assembled BdG matrix moves to the device once here; the
     # kpm_1d_current workspaces and vertex transfer follow the active device
     # (a non-device-assemblable operator throws rather than mix residences).
-    # Internal callers pass an already-resident `Hs` to avoid a re-upload.
+    # Internal callers pass an already-resident `Hs` to avoid a re-upload; a
+    # supplied `Hs` is placed too, before the stability probe runs on it.
     if Hs === nothing
-        Hs = ScaledOperator(_device_operator(op, "diamagnetic_term"), scale, 0.0)
+        Hs = ScaledOperator(_place_operator(op, dt_cplx, "diamagnetic_term"), scale, 0.0)
     else
         Hs.a == scale || throw(
             ArgumentError(
                 "diamagnetic_term: supplied Hs has a=$(Hs.a) but the requested scale is $scale",
             ),
         )
+        Hs = _place_operator(Hs, dt_cplx, "diamagnetic_term: Hs")
     end
 
     NH = 2 * op.N
@@ -989,8 +1003,8 @@ With a CUDA GPU active, both moment computations (and the optional
 diamagnetic traces) run on the device: the assembled BdG matrices, vertices,
 probes, and Chebyshev workspaces are moved automatically, while scale
 estimation and the spectral reconstruction stay on the host. Operators that
-cannot be assembled to the device (matrix-free or dense blocks) throw an
-`ArgumentError` here rather than mixing host and device residences —
+cannot be assembled to the device (a dense `h` or matrix-free blocks) throw
+an `ArgumentError` here rather than mixing host and device residences —
 sparsify/assemble the blocks or run without the GPU device.
 """
 function superfluid_stiffness(
@@ -1098,8 +1112,10 @@ function superfluid_stiffness(
     # Scale estimation runs on the host (deterministic, one-time); the moment
     # recurrences run wherever the active device puts the assembled operator.
     # A non-device-assemblable operator throws rather than mix residences.
-    Hs_sc = ScaledOperator(_device_operator(op, "superfluid_stiffness"), a_common, 0.0)
-    Hs_n = ScaledOperator(_device_operator(op_n, "superfluid_stiffness"), a_common, 0.0)
+    op_placed = _place_operator(op, dt_cplx, "superfluid_stiffness")
+    op_n_placed = _place_operator(op_n, dt_cplx, "superfluid_stiffness")
+    Hs_sc = ScaledOperator(op_placed, a_common, 0.0)
+    Hs_n = ScaledOperator(op_n_placed, a_common, 0.0)
 
     NH = 2 * op.N
     NR_int = Int(NR)

@@ -90,6 +90,10 @@ end
     include("stiffness_test.jl")
 end
 
+@testset "two-energy guards and node cache (applications/stiffness.jl)" begin
+    include("two_energy_contracts_test.jl")
+end
+
 @testset "KPM.jl" begin
     include("integration_test.jl")
 end
@@ -108,6 +112,14 @@ end
 
 @testset "Fermi projector and Chern marker (applications/chern_marker.jl)" begin
     include("chern_marker_test.jl")
+end
+
+@testset "device placement (device.jl, mock device)" begin
+    include("device_residence_test.jl")
+end
+
+@testset "public surface (KPM.PUBLIC_NAMES)" begin
+    include("public_surface_test.jl")
 end
 
 @testset "optional CUDA extension migration" begin

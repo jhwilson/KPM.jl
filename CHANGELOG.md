@@ -145,6 +145,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unchanged. Responses are in `[J]^2 / (energy × volume)`. Inputs are assumed
   to be of ordinary floating-point magnitude: moment tables or scales near
   `1e±300` are outside the supported range.
+- With a GPU active, the entry points that place their own operators
+  (`kpm_1d!`, `kpm_1d_current!`, `kpm_2d!`, `kpm_3d!` and the allocating
+  forms that call them, the typed `evolve`, `fermi_projector`,
+  `chern_marker`, `chern_marker_region`, and `superfluid_stiffness` and
+  `diamagnetic_term`) throw an `ArgumentError` for an operator that cannot
+  move to the device: a `SubArray`, `Hermitian`, `Symmetric` or `Adjoint`
+  wrapper (of a host or device matrix; a contiguous view of a `CuArray` is a
+  `CuArray` and moves), a `BdGOperator` whose `h` is not sparse or whose
+  `h_hole` or `D` is matrix-free, or another matrix-free operator. The typed
+  `evolve`, `fermi_projector` and Chern markers previously ran such a host
+  operator on the host, which `evolve!` and `chebyshev_action!` still do;
+  the moment routines previously combined it with device workspaces. An
+  operator already on the device whose element type differs from the one the
+  routine computes in (`ComplexF64` by default; `eltype(α_all)` for the two
+  `kpm_1d!` methods) now throws instead of being used as is. `bdg_solve!`
+  still runs an operator it cannot place on the host.
 
 ### Removed
 
@@ -155,6 +171,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A defined public API: `KPM.PUBLIC_NAMES` lists the supported names, which
+  are declared `public` on Julia 1.11 and later. Nothing is exported. Names
+  outside the list are internal and may change without notice, and the
+  documentation now publishes only the public ones. Internal from here on,
+  among names the documentation used to list: the device helpers
+  (`maybe_to_device`, `maybe_to_host`, `maybe_on_device_zeros`,
+  `maybe_on_device_rand`), `ldos_mu`, `wrapAdd`, `isNotBoundary`,
+  `timestamp`, `fermiFunctions`, `seebeck_solve`, `evolution_coefficients`,
+  `evolution_tail` and `green_coefficients!`.
+- `to_device(x[, T])` places an operator or array on the active device, with
+  element type `T`, and throws for an operand it cannot move; without a GPU
+  it returns `x` unchanged. It replaces the internal `maybe_to_device` that
+  the `bdg_channel_moments` documentation named. `Array(x)` copies a device
+  array back.
+- `chebyshev_action` and `chebyshev_action!` are public: the general
+  `f(H)` applied to a block of vectors from caller-supplied Chebyshev
+  coefficients. The `slots` keyword is provisional.
 - `KuboBastinResponse` (`kubo_bastin_response`) and `TransportResponse`
   (`transport_response`): a conductivity moment table reduced once to the
   Fourier or Chebyshev coefficients of its node contraction, for sweeps of
@@ -171,3 +204,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   moments, built once and passed to `two_energy_response` to sweep `beta`,
   `eta`, `omega`, or `Ef` at `O(Np^2)` cost per point without an `Np × Np`
   allocation.
+- Documentation of the `eta → 0` limit of the `two_energy_response` node sum
+  at fixed `Np`: for `omega = 0` and finite `beta` it tends to the
+  off-diagonal node sum, which omits an `O(1/Np)` diagonal contribution to the
+  static value; the band-centre spacing `π a / Np` is a guide for resolving
+  the width-`eta` kernel near a resonance. Also that the `TwoEnergyNodes`
+  constructor cannot verify the provenance of its arrays.
