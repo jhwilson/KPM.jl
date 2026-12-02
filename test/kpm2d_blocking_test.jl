@@ -113,12 +113,12 @@ end
         workspace_bytes = 30 * one_block,
         right_block = 4,
     )
-    # footprint = (K_right + 7) blocks + K_left * (block + K_right * 16 B):
-    # base = 11 blocks = 21120 B, per_left = 1920 + 64 = 1984 B,
-    # fld(57600 - 21120, 1984) = 18
-    @test choice.arr_size == 18
+    # footprint = (K_right + 6) blocks + K_left * (block + K_right * 16 B):
+    # base = 10 blocks = 19200 B, per_left = 1920 + 64 = 1984 B,
+    # fld(57600 - 19200, 1984) = 19
+    @test choice.arr_size == 19
     @test choice.right_block == 4
-    @test choice.bytes == 11 * one_block + 18 * (one_block + 4 * sizeof(ComplexF64))
+    @test choice.bytes == 10 * one_block + 19 * (one_block + 4 * sizeof(ComplexF64))
     @test choice.bytes <= 30 * one_block
     @test_throws ArgumentError KPM.kpm_2d_blocking(
         NH,
@@ -139,7 +139,7 @@ end
 
     # The reported footprint is what the workspace allocates and what
     # verbose prints.
-    for (K_left, K_right) in ((2, 1), (18, 4), (27, 9), (NC, 16))
+    for (K_left, K_right) in ((2, 1), (19, 4), (27, 9), (NC, 16))
         bytes = KPM.kpm_2d_blocking(NH, NR, NC; arr_size = K_left, right_block = K_right).bytes
         ws = KPM._kpm2d_workspace(NH, NR, K_left, K_right)
         @test sum(length, ws) * sizeof(ComplexF64) == bytes
@@ -268,8 +268,8 @@ end
 end
 
 # Counts column products with H, split by destination: the left chain writes
-# the K_left-slot block or the plain staging matrix ψw; the right and outer
-# rings have 3 slots, so K_left must not be 3.
+# the K_left-slot block or the plain staging matrix ψw; the right ring has 2
+# slots and the outer kpm_3d ring 3, so K_left must be neither.
 struct _CountingH{M}
     A::M
     K_left::Int

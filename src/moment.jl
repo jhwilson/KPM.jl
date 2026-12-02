@@ -754,7 +754,7 @@ of total host memory (cgroup-limited where one applies; on a shared node
 without a cgroup set `KPM_WORKSPACE_BYTES` in the environment or pass
 `workspace_bytes`) or 50% of currently available device memory. The right
 block defaults to `min(NC, 16)`; the left block is the largest that fits
-`(arr_size + right_block + 7)` recurrence blocks plus the
+`(arr_size + right_block + 6)` recurrence blocks plus the
 `right_block × arr_size` result buffer in the budget, capped at `NC`. Explicit
 integer block sizes always take precedence and are not checked against the
 budget; with an explicit `arr_size` the automatic budget (environment or
@@ -796,10 +796,10 @@ function kpm_2d_blocking(
     else
         throw(ArgumentError("right_block must be :auto or a positive integer"))
     end
-    # Footprint: (K_left + K_right + 7) recurrence blocks plus the
+    # Footprint: (K_left + K_right + 6) recurrence blocks plus the
     # K_right × K_left GEMM result buffer, so each left slot costs
     # block_bytes + K_right * sizeof(dt_cplx).
-    base = (K_right + 7) * block_bytes
+    base = (K_right + 6) * block_bytes
     per_left = block_bytes + K_right * sizeof(dt_cplx)
     K_left = if arr_size === :auto
         K_left_max = fld(budget - base, per_left)
@@ -950,7 +950,7 @@ function _kpm2d_workspace(NH::Integer, NR::Integer, K_left::Integer, K_right::In
         ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
         Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
         JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right),
-        ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3),
+        ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 2),
         ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR),
         ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left),
         ψw = maybe_on_device_zeros(dt_cplx, NH, NR),
@@ -1007,7 +1007,7 @@ function _kpm_2d_blocked!(
 
     # generate all views
     ψall_l_views = map(x -> view(ψall_l, :, :, x), 1:K_left)
-    ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:3)
+    ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:2)
     L = reshape(ψall_l, NH * NR, K_left)
     R = reshape(JTnHJψr, NH * NR, K_right)
 
@@ -1040,19 +1040,17 @@ function _kpm_2d_blocked!(
             n_count = n2 - n1 + 1
             for j = 1:n_count
                 n = n1 + j - 1
+                # Two-slot ring: order n lives in slot 1 (odd n) or 2 (even n),
+                # overwriting order n - 2 in place.
+                slot = isodd(n) ? 1 : 2
                 if n == 1
                     ψall_r_views[1] .= Jψ0r
                 elseif n == 2
                     mul!(ψall_r_views[2], H, Jψ0r)
                 else
-                    chebyshev_iter_single(
-                        H,
-                        ψall_r_views[r_ipp(n)],
-                        ψall_r_views[r_ip(n)],
-                        ψall_r_views[r_i(n)],
-                    )
+                    chebyshev_iter_single(H, ψall_r_views[slot], ψall_r_views[3-slot])
                 end
-                mul!(view(JTnHJψr, :, :, j), Jβ, ψall_r_views[r_i(n)])
+                mul!(view(JTnHJψr, :, :, j), Jβ, ψall_r_views[slot])
             end
 
             μb = view(μblock, 1:n_count, 1:rep_size)

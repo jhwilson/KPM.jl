@@ -1169,9 +1169,9 @@ end
     r_auto = KPM.superfluid_stiffness(opd, possq, qy; common...)
     r_small =
         KPM.superfluid_stiffness(opd, possq, qy; common..., arr_size = 2, right_block = 3)
-    # Budget for exactly arr_size = 5 at right_block = 4: (5 + 4 + 7) blocks + 4×5 buffer.
+    # Budget for exactly arr_size = 5 at right_block = 4: (5 + 4 + 6) blocks + 4×5 buffer.
     block = 18 * 3 * sizeof(ComplexF64)
-    budget = 16block + 20sizeof(ComplexF64)
+    budget = 15block + 20sizeof(ComplexF64)
     r_budget = nothing
     log = mktemp() do path, io
         redirect_stdout(io) do

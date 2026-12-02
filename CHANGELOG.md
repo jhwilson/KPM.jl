@@ -61,6 +61,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `MethodError`. The workspace is always allocated from the blocking that
   `arr_size`, `right_block` and `workspace_bytes` resolve to. The output is
   zeroed only after the blocking and the probe sizes have been checked.
+- The `kpm_2d!` workspace (also used by `kpm_3d!` and `superfluid_stiffness`)
+  is `arr_size + right_block + 6` recurrence blocks plus the GEMM result
+  buffer, one block less than before: the right Chebyshev states advance in a
+  two-slot ring without a block copy per step. `kpm_2d_blocking` reports the
+  smaller footprint, so under a fixed `workspace_bytes` the automatic
+  `arr_size` can be larger than before.
 - `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
   `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
   bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when
