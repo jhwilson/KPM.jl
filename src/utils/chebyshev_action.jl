@@ -35,13 +35,15 @@ columns of different effective order are zero-padded (exact). Workspaces and
 must be a plain dense array resident with `Hn` and is always complex, even
 for real `Hn` and `V`.
 
-`slots` optionally supplies the two complex `NH × NR` recurrence workspaces,
-resident with `Hn` and aliasing neither each other nor `out`, `V` or `Hn`.
-Their contents on entry are ignored and on return unspecified, so one pair
-can serve any number of calls of the same size. Every `check_every`
-iterations (and at the last) the freshly
-written slot is checked by `_check_chebyshev_columns` against the
-seed column norms (`|T_n(x)| ≤ 1` on `[−1, 1]` makes every column
+`slots` optionally supplies the two `NH × NR` recurrence workspaces:
+writable, with a floating-point complex element type that the operator's
+`mul!` can write (the default is `ComplexF64`), resident with `Hn`, and
+aliasing neither each other nor `out`, `V` or `Hn`. Their contents on entry
+are ignored and on return unspecified, so one pair can serve any number of
+calls of the same size. The slot holding `T_i(Hn) V` is checked by
+`_check_chebyshev_columns` when `i ≥ 2` is a multiple of `check_every` or
+`i = NC - 1` is the last order (`T_1` is checked only when `NC = 2`), against
+the seed column norms (`|T_n(x)| ≤ 1` on `[−1, 1]` makes every column
 non-expanding for a valid rescaling), throwing when the recurrence grows
 unstably — the rescaling margin was too tight. The guard sees only the
 propagated probe subspace, not the full spectrum; `check_every=0` disables
