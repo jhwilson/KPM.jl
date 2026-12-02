@@ -56,6 +56,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `arr_size ≥ NC` the left Chebyshev states are computed once instead of once
   per outer order. `kpm_3d!` rejects an output smaller than `NC × NC × NC`
   before writing to it.
+- `kpm_2d!` no longer accepts the workspace array keywords `ψ0r`, `Jψ0r`,
+  `JTnHJψr`, `ψall_r`, `ψ0l`, `ψall_l`, `ψw` and `μblock`; passing one is a
+  `MethodError`. The workspace is always allocated from the blocking that
+  `arr_size`, `right_block` and `workspace_bytes` resolve to, so `NC = 1`,
+  which ran only with supplied workspaces, now throws an `ArgumentError` like
+  every other call. The output is zeroed only after the blocking and the
+  probe sizes have been checked; a call that throws there leaves it unchanged
+  (it used to be zeroed first).
+- The `kpm_2d!` workspace (also used by `kpm_3d!` and `superfluid_stiffness`)
+  is `arr_size + right_block + 3` recurrence blocks plus the GEMM result
+  buffer, four blocks less than before: the right Chebyshev states advance in
+  a two-slot ring without a block copy per step, the left recurrence is
+  seeded in its own first two slots, and the right probe is staged in the
+  right ring. `kpm_2d_blocking` reports the
+  smaller footprint, so under a fixed `workspace_bytes` the automatic
+  `arr_size` can be larger than before.
+- Matrix-free operators passed to `kpm_2d!`, `kpm_2d`, `kpm_3d!` and
+  `kpm_3d` must accept strided matrix views (`SubArray`s of the internal
+  workspace) as the input block of their three-argument `mul!`. `H` and `Jα`
+  of `kpm_2d!` and `Jγ` of `kpm_3d!` were previously given plain `Matrix`
+  inputs there; an operator whose `mul!` accepts only `Matrix` operands now
+  throws a `MethodError`. Defining the methods for `AbstractMatrix` (or
+  `StridedMatrix`) operands, as the other products already required, is
+  enough. The blocks of a matrix-free `BdGOperator` (`superfluid_stiffness`)
+  likewise now receive views of the 3-D workspace as input.
 - `dos` and `d_dc_cond` honour the `NC` keyword (it previously threw for any
   `NC` below the number of moments). `d_dc_cond` accepts `Real` arguments and
   bounds `NC` by the smaller moment dimension; `kubo_bastin_cond` warns when
@@ -187,7 +212,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   array back.
 - `chebyshev_action` and `chebyshev_action!` are public: the general
   `f(H)` applied to a block of vectors from caller-supplied Chebyshev
-  coefficients. The `slots` keyword is provisional.
+  coefficients. The `slots` keyword lets repeated calls reuse the two
+  recurrence workspaces.
 - `KuboBastinResponse` (`kubo_bastin_response`) and `TransportResponse`
   (`transport_response`): a conductivity moment table reduced once to the
   Fourier or Chebyshev coefficients of its node contraction, for sweeps of

@@ -118,12 +118,17 @@ function kpm_1d_current end
 """
 $(METHODLIST)
 
-In place KPM2D. This is also the main building block for KPM_2D.
+In-place 2D KPM moments; the building block of [`kpm_2d`](@ref).
 
-Calculates `ψ0l * Tm(H) * Jβ * Tn(H) * Jα * ψ0r`.  When `ψ0r` and `ψ0l` are
-chosen to be random and identical, the output approximates `tr(Tm(H) Jβ Tn(H) Jα)`.
-The accuracy is ``\\sim O(1/sqrt(NR * NH))`` with NR repetitions. NC controls
-the energy resolution of the result.
+With probe columns `ψl_i = psi_in_l[:, i]` and `ψr_i = psi_in_r[:, i]`, the
+result is the stochastic estimate
+
+    μ[n+1, m+1] = (1/NR) Σ_i ⟨T_m(H) ψl_i | Jβ T_n(H) Jα ψr_i⟩,   0 ≤ n, m < NC,
+
+so the first index is the order between `Jβ` and `Jα`. With identical
+unit-norm random-phase probes (`random_phase_vectors`) it estimates the
+normalized trace `Tr[Jα T_m(H) Jβ T_n(H)] / NH`, with stochastic error
+`O(1/sqrt(NR * NH))`. NC controls the energy resolution of the result.
 
 Output: nothing. Result is saved on μ.
 
@@ -135,25 +140,27 @@ Output: nothing. Result is saved on μ.
 
   - `Jβ` : Current operator. A sparse 2D array.
 
-  - `NC` : Integer. KPM cutoff order.
+  - `NC` : Integer. KPM cutoff order, at least 2.
 
   - `NR` : Integer. Number of random vectors.
 
   - `NH` : Integer. Dimension of H, Jα and Jβ
 
   - `μ` : 2D Array of dimension (NC, NC). Results will be updated here. Any data
-    will be overwritten.
+    will be overwritten, but only after the blocking and the probe sizes have
+    been checked: a call that throws there leaves `μ` as it was. The probes
+    must not share memory with `μ`, which is cleared before they are read.
 
   - `psi_in` : Set `psi_in_l` and `psi_in_r`. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
     Usually `psi_in` should be normalized.
 
-  - `psi_in_l` : Passes value to ψ0l. Size is (NH, NR). The array is not updated.
+  - `psi_in_l` : The left probe block ψ0l. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
     Usually `psi_in_l` should be normalized. `psi_in_l` is given as column vector
     of ket ``|ψl> = <ψl|^\\dagger``
 
-  - `psi_in_r` : Passes value to ψ0r. Size is (NH, NR). The array is not updated.
+  - `psi_in_r` : The right probe block ψ0r. Size is (NH, NR). The array is not updated.
     Whether the input is normalized or not, it is assumed to be intended.
     Usually `psi_in_r` should be normalized. `psi_in_r` is given as column vector
     of ket ``|ψr>``.
@@ -174,6 +181,14 @@ Output: nothing. Result is saved on μ.
 The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
 `O(NH * NR * (K_left + K_right))`, plus the small dense result block.
 
+`H`, `Jα` and `Jβ` may be matrix-free operators. Each needs a three-argument
+`mul!(Y, A, X)` for `NH × NR` blocks `X` and `Y` that are `Matrix`es or
+strided views (`SubArray`s) of the internal workspace, and `H` also a
+five-argument `mul!(y, H, x, α, β)` on column views of such blocks. Methods
+defined for `AbstractMatrix` and `AbstractVector` (or `StridedMatrix` and
+`StridedVector`) operands suffice; a `mul!` defined only for `Matrix`
+operands throws a `MethodError`.
+
   - `moment_parity` : The condition enforced on μmn. Choose from `:NONE`, `:ODD` and `:EVEN`.
     `:NONE` keeps all μmn; `:ODD` keeps only μmn with `mod(m+n, 2)==1` and
     `:EVEN` only `mod(m+n, 2)==0`, zeroing the rest. The blocked GEMM computes
@@ -185,38 +200,21 @@ The `NC^2` inner products are evaluated as blocked dense GEMMs. Space is
     multiple of themselves; an antiunitary particle-hole symmetry does not by
     itself make the odd entries vanish.
 
-**working spaces KWARGS**: The following keyword args are simply providing working
-place arrays to avoid repetitive allocation and GC. They are automatically
-created if not set. However, when using `KPM_2D!` for many times, it
-is beneficial to reuse those arrays.  CONVENTION: args with `ψ` are all
-working space arr. The defaults are `ComplexF64` arrays on the active device, with
-the sizes below. `K_left` and `K_right` are the resolved `arr_size` and `right_block`
-(from [`kpm_2d_blocking`](@ref), or read off the supplied `ψall_l`,
-`JTnHJψr`, or `μblock`).
-
-  - `ψ0r`: size `(NH, NR)`
-  - `Jψ0r`: size `(NH, NR)`
-  - `JTnHJψr`: size `(NH, NR, K_right)`
-  - `ψall_r`: size `(NH, NR, 3)`
-  - `ψ0l`: size `(NH, NR)`
-  - `ψall_l`: size `(NH, NR, K_left)`
-  - `ψw`: size `(NH, NR)`
-  - `μblock`: size `(K_right, K_left)` (may be larger)
 """
 function kpm_2d! end
 
 """
 $(METHODLIST)
 
-The simple version of 2D KPM that returns the moment.
-Calculate moments for 2D KPM.
+Allocate and return the `NC × NC` `ComplexF64` table of 2D KPM moments
+computed by [`kpm_2d!`](@ref):
 
-Calculates `ψ0l * Tm(H) * Jβ * Tn(H) * Jα * ψ0r`.
-When ψ0r and ψ0l are chosen to be random and identical, the output approximates
-tr(Tm(H) Jβ Tn(H) Jα). The accuracy is ~ O(1/sqrt(NR * NH)). NC controls the
-energy resolution of the result.
+    μ[n+1, m+1] = (1/NR) Σ_i ⟨T_m(H) ψl_i | Jβ T_n(H) Jα ψr_i⟩,   0 ≤ n, m < NC,
 
-Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
+which for identical unit-norm random-phase probes estimates
+`Tr[Jα T_m(H) Jβ T_n(H)] / NH` with stochastic error `O(1/sqrt(NR * NH))`.
+Without probes, random-phase probes are drawn. Matrix-free operators must
+meet the `mul!` requirements stated for `kpm_2d!`.
 
 **ARGS**
 
@@ -230,10 +228,10 @@ Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
     Current operator. A sparse 2D array.
 
   - `NC`
-    Integer. KPM cutoff order.
+    Integer. KPM cutoff order, at least 2.
 
   - `NR`
-    Integer. Number of random vectors to choose from. When skipped, understood as NR=1.
+    Integer. Number of probe columns.
 
   - `NH`
     Integer. Dimension of H, Jα and Jβ
@@ -242,11 +240,11 @@ Output: μ, a 2D array in ComplexF64. μ[n, m] is the momentum for 2D KPM.
 
   - `psi_in_l`
 
-Passes value to ψ0l. The array is not updated. Size must be (NH, NR).
+The left probe block ψ0l. The array is not updated. Size must be (NH, NR).
 
   - `psi_in_r`
 
-Passes value to ψ0r. The array is not updated. Size must be (NH, NR).
+The right probe block ψ0r. The array is not updated. Size must be (NH, NR).
 
   - `psi_in`
 
@@ -316,6 +314,11 @@ Output: `mu`, a 3D `ComplexF64` array with implemented layout
   - `psi_in_l`, `psi_in_r`
     Left and right probe blocks, size `(NH, NR)`. Not modified and not
     normalized.
+
+Matrix-free operators need the `mul!` methods stated for [`kpm_2d!`](@ref):
+three-argument products on `NH × NR` blocks that are `Matrix`es or strided
+views (`SubArray`s) for all four operators (`Jγ` takes the place of the
+inner `Jα`), and the five-argument product on column views for `H`.
 
 **KWARGS**
 
@@ -771,7 +774,7 @@ of total host memory (cgroup-limited where one applies; on a shared node
 without a cgroup set `KPM_WORKSPACE_BYTES` in the environment or pass
 `workspace_bytes`) or 50% of currently available device memory. The right
 block defaults to `min(NC, 16)`; the left block is the largest that fits
-`(arr_size + right_block + 7)` recurrence blocks plus the
+`(arr_size + right_block + 3)` recurrence blocks plus the
 `right_block × arr_size` result buffer in the budget, capped at `NC`. Explicit
 integer block sizes always take precedence and are not checked against the
 budget; with an explicit `arr_size` the automatic budget (environment or
@@ -813,10 +816,10 @@ function kpm_2d_blocking(
     else
         throw(ArgumentError("right_block must be :auto or a positive integer"))
     end
-    # Footprint: (K_left + K_right + 7) recurrence blocks plus the
+    # Footprint: (K_left + K_right + 3) recurrence blocks plus the
     # K_right × K_left GEMM result buffer, so each left slot costs
     # block_bytes + K_right * sizeof(dt_cplx).
-    base = (K_right + 7) * block_bytes
+    base = (K_right + 3) * block_bytes
     per_left = block_bytes + K_right * sizeof(dt_cplx)
     K_left = if arr_size === :auto
         K_left_max = fld(budget - base, per_left)
@@ -927,15 +930,6 @@ function kpm_2d!(
     verbose = 0,
     mn_sym = false,
     moment_parity = :NONE,
-    # workspace kwargs
-    ψ0r = nothing,
-    Jψ0r = nothing,
-    JTnHJψr = nothing,
-    ψall_r = nothing,
-    ψ0l = nothing,
-    ψall_l = nothing,
-    ψw = nothing,
-    μblock = nothing,
 )
     if !(moment_parity in (:NONE, :ODD, :EVEN))
         throw(ArgumentError("moment_parity=$(moment_parity) not understood."))
@@ -943,90 +937,82 @@ function kpm_2d!(
     H = _place_operator(H, dt_cplx, "kpm_2d!: H")
     Jα = _place_operator(Jα, dt_cplx, "kpm_2d!: Jα")
     Jβ = _place_operator(Jβ, dt_cplx, "kpm_2d!: Jβ")
-    fill!(μ, 0)
-
-    block_workspaces_supplied =
-        ψall_l !== nothing || JTnHJψr !== nothing || μblock !== nothing
-    if block_workspaces_supplied
-        K_left = if ψall_l !== nothing
-            ndims(ψall_l) == 3 || throw(ArgumentError("ψall_l must be three-dimensional"))
-            size(ψall_l, 3)
-        elseif μblock !== nothing
-            size(μblock, 2)
-        elseif arr_size isa Integer
-            Int(arr_size)
-        else
-            throw(ArgumentError("supplied block workspaces must determine arr_size"))
-        end
-        K_right = if JTnHJψr !== nothing
-            ndims(JTnHJψr) == 3 ||
-                throw(ArgumentError("JTnHJψr must be three-dimensional"))
-            size(JTnHJψr, 3)
-        elseif μblock !== nothing
-            size(μblock, 1)
-        elseif right_block isa Integer
-            Int(right_block)
-        else
-            throw(ArgumentError("supplied block workspaces must determine right_block"))
-        end
-    else
-        blocking = kpm_2d_blocking(
-            NH,
-            NR,
-            NC;
-            workspace_bytes = workspace_bytes,
-            arr_size = arr_size,
-            right_block = right_block,
-        )
-        K_left = blocking.arr_size
-        K_right = blocking.right_block
-    end
-    K_left >= 2 || throw(ArgumentError("ψall_l must have at least two slots"))
-    K_right >= 1 || throw(ArgumentError("JTnHJψr must have at least one slot"))
-
-    ψ0r === nothing && (ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR))
-    Jψ0r === nothing && (Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR))
-    JTnHJψr === nothing &&
-        (JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right))
-    ψall_r === nothing && (ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3))
-    ψ0l === nothing && (ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR))
-    ψall_l === nothing &&
-        (ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left))
-    ψw === nothing && (ψw = maybe_on_device_zeros(dt_cplx, NH, NR))
-    μblock === nothing && (μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left))
-
-    size(JTnHJψr) == (NH, NR, K_right) ||
-        throw(ArgumentError("JTnHJψr workspace has incompatible size"))
-    size(ψall_l) == (NH, NR, K_left) ||
-        throw(ArgumentError("ψall_l workspace has incompatible size"))
-    size(μblock, 1) >= K_right && size(μblock, 2) >= K_left ||
-        throw(ArgumentError("μblock workspace must be at least ($K_right, $K_left)"))
-
-    footprint = (K_left + K_right + 7) * NH * NR * sizeof(dt_cplx) +
-                K_left * K_right * sizeof(dt_cplx)
-    verbose >= 1 && println(
-        "kpm_2d blocking: arr_size=$K_left, right_block=$K_right, workspace=$footprint bytes",
+    blocking = kpm_2d_blocking(
+        NH,
+        NR,
+        NC;
+        workspace_bytes = workspace_bytes,
+        arr_size = arr_size,
+        right_block = right_block,
     )
-
-    # Function barrier: the workspace kwargs default to `nothing` and are
-    # reassigned above, so their types are unions here; the blocked loop
-    # must see concrete array types or every moment write boxes.
-    return _kpm_2d_blocked!(H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock)
+    ws = _kpm2d_workspace(NH, NR, blocking.arr_size, blocking.right_block)
+    # Function barrier: the workspace is allocated through the run-time device
+    # dispatch, so its array types are not known here; the blocked loop must
+    # see concrete array types or every moment write boxes.
+    return _kpm_2d_blocked!(
+        H,
+        Jα,
+        Jβ,
+        NC,
+        NR,
+        NH,
+        μ,
+        psi_in_l,
+        psi_in_r,
+        ws,
+        mn_sym,
+        moment_parity,
+        verbose,
+    )
 end
 
-# `left_ready`: ψall_l already holds T_0..T_{NC-1}(H) ψl from an earlier call
-# with the same H and ψl. Valid only for K_left ≥ NC (one left tile, no wrap).
+# Workspace of `_kpm_2d_blocked!` for a resolved blocking, on the active
+# device. Its size is the footprint `kpm_2d_blocking` reports.
+function _kpm2d_workspace(NH::Integer, NR::Integer, K_left::Integer, K_right::Integer)
+    return (
+        Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
+        JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right),
+        ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 2),
+        ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left),
+        μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left),
+    )
+end
+
+# Zeroes μ, then fills μ[1:NC, 1:NC]. `ws` comes from `_kpm2d_workspace` and
+# may be reused across calls. `left_ready`: ws.ψall_l already holds
+# T_0..T_{NC-1}(H) ψl from an earlier call with the same H and ψl. Valid only
+# for K_left ≥ NC (one left tile, no wrap).
 # H, Jα and Jβ arrive placed by the caller (`kpm_2d!`, `kpm_3d!`).
 function _kpm_2d_blocked!(
-    H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock,
+    H,
+    Jα,
+    Jβ,
+    NC,
+    NR,
+    NH,
+    μ,
+    psi_in_l,
+    psi_in_r,
+    ws,
+    mn_sym,
+    moment_parity,
+    verbose,
     left_ready = false,
 )
+    (; Jψ0r, JTnHJψr, ψall_r, ψall_l, μblock) = ws
+    K_left = size(ψall_l, 3)
+    K_right = size(JTnHJψr, 3)
     @assert !left_ready || K_left >= NC
     # do not enforce normalization
     @assert (size(psi_in_r) == (NH, NR)) "`psi_in_r` has size $(size(psi_in_r)) but expecting $(NH), $(NR)"
     @assert (size(psi_in_l) == (NH, NR)) "`psi_in_l` has size $(size(psi_in_l)) but expecting $(NH), $(NR)"
-    ψ0r .= maybe_to_device(psi_in_r)
-    ψ0l .= maybe_to_device(psi_in_l)
+    if verbose >= 1
+        footprint = sum(length, ws) * sizeof(dt_cplx)
+        println(
+            "kpm_2d blocking: arr_size=$K_left, right_block=$K_right, workspace=$footprint bytes",
+        )
+    end
+    fill!(μ, 0)
 
     #mn_sym = false
     #if Jα ≡ Jβ
@@ -1036,22 +1022,20 @@ function _kpm_2d_blocked!(
 
     # generate all views
     ψall_l_views = map(x -> view(ψall_l, :, :, x), 1:K_left)
-    ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:3)
+    ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:2)
     L = reshape(ψall_l, NH * NR, K_left)
     R = reshape(JTnHJψr, NH * NR, K_right)
 
     # left starter
     if !left_ready
-        ψall_l_views[1] .= ψ0l
-        if verbose >= 1
-            println("$(typeof(ψw)), $(typeof(H)), $(typeof(ψ0l))")
-        end
-        mul!(ψw, H, ψ0l)
-        ψall_l_views[2] .= ψw
+        ψall_l_views[1] .= maybe_to_device(psi_in_l)
+        mul!(ψall_l_views[2], H, ψall_l_views[1])
     end
 
-    # right starter
-    mul!(Jψ0r, Jα, ψ0r)
+    # right starter; the probe is staged in right-ring slot 2, which the ring
+    # first writes at order n = 2
+    ψall_r_views[2] .= maybe_to_device(psi_in_r)
+    mul!(Jψ0r, Jα, ψall_r_views[2])
 
     reps = cld(NC, K_left)
     for rep = 1:reps
@@ -1069,19 +1053,17 @@ function _kpm_2d_blocked!(
             n_count = n2 - n1 + 1
             for j = 1:n_count
                 n = n1 + j - 1
+                # Two-slot ring: order n lives in slot 1 (odd n) or 2 (even n),
+                # overwriting order n - 2 in place.
+                slot = isodd(n) ? 1 : 2
                 if n == 1
                     ψall_r_views[1] .= Jψ0r
                 elseif n == 2
                     mul!(ψall_r_views[2], H, Jψ0r)
                 else
-                    chebyshev_iter_single(
-                        H,
-                        ψall_r_views[r_ipp(n)],
-                        ψall_r_views[r_ip(n)],
-                        ψall_r_views[r_i(n)],
-                    )
+                    chebyshev_iter_single(H, ψall_r_views[slot], ψall_r_views[3-slot])
                 end
-                mul!(view(JTnHJψr, :, :, j), Jβ, ψall_r_views[r_i(n)])
+                mul!(view(JTnHJψr, :, :, j), Jβ, ψall_r_views[slot])
             end
 
             μb = view(μblock, 1:n_count, 1:rep_size)
@@ -1182,14 +1164,7 @@ function kpm_3d!(
 
     ψ0r .= maybe_to_device(psi_in_r)
     ψ0l .= maybe_to_device(psi_in_l)
-    sub_ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right)
-    sub_ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3)
-    sub_ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left)
-    sub_ψw = maybe_on_device_zeros(dt_cplx, NH, NR)
-    sub_μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left)
+    ws = _kpm2d_workspace(NH, NR, K_left, K_right)
 
     # ring of T_{p-1}(H) Jα ψr
     ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:3)
@@ -1205,8 +1180,6 @@ function kpm_3d!(
         else
             chebyshev_iter_single(H, ψall_r, r_ipp(p), r_ip(p), r_i(p))
         end
-        μ_p = view(μ, :, :, p)
-        fill!(μ_p, 0)
         _kpm_2d_blocked!(
             H,
             Jγ,
@@ -1214,22 +1187,13 @@ function kpm_3d!(
             NC,
             NR,
             NH,
-            μ_p,
+            view(μ, :, :, p),
             ψ0l, # psi_in_l
             ψall_r_views[r_i(p)], # psi_in_r
-            K_left,
-            K_right,
+            ws,
             false, # mn_sym
             :NONE, # moment_parity
             0, # verbose
-            sub_ψ0r,
-            sub_Jψ0r,
-            sub_JTnHJψr,
-            sub_ψall_r,
-            sub_ψ0l,
-            sub_ψall_l,
-            sub_ψw,
-            sub_μblock,
             reuse_left && p > 1,
         )
     end

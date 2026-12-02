@@ -57,19 +57,6 @@ function _kpm3d_dense_reference(H, Jα, Jβ, Jγ, ψl, ψr, NC)
     return μ
 end
 
-function _kpm2d_workspaces(NH, NR, K_left, K_right)
-    return (
-        ψ0r = zeros(ComplexF64, NH, NR),
-        Jψ0r = zeros(ComplexF64, NH, NR),
-        JTnHJψr = zeros(ComplexF64, NH, NR, K_right),
-        ψall_r = zeros(ComplexF64, NH, NR, 3),
-        ψ0l = zeros(ComplexF64, NH, NR),
-        ψall_l = zeros(ComplexF64, NH, NR, K_left),
-        ψw = zeros(ComplexF64, NH, NR),
-        μblock = zeros(ComplexF64, K_right, K_left),
-    )
-end
-
 @testset "blocked GEMM vs independent dense reference" begin
     rng = Xoshiro(801)
     NH, NR = 36, 3
@@ -126,18 +113,24 @@ end
         workspace_bytes = 30 * one_block,
         right_block = 4,
     )
-    # footprint = (K_right + 7) blocks + K_left * (block + K_right * 16 B):
-    # base = 11 blocks = 21120 B, per_left = 1920 + 64 = 1984 B,
-    # fld(57600 - 21120, 1984) = 18
-    @test choice.arr_size == 18
+    # footprint = (K_right + 3) blocks + K_left * (block + K_right * 16 B):
+    # base = 7 blocks = 13440 B, per_left = 1920 + 64 = 1984 B,
+    # fld(57600 - 13440, 1984) = 22
+    @test choice.arr_size == 22
     @test choice.right_block == 4
-    @test choice.bytes == 11 * one_block + 18 * (one_block + 4 * sizeof(ComplexF64))
+    @test choice.bytes == 7 * one_block + 22 * (one_block + 4 * sizeof(ComplexF64))
     @test choice.bytes <= 30 * one_block
+    # Minimum at the default right_block = 16: (16 + 3) blocks plus two left
+    # slots of one block and 16 result entries each.
+    minimum = 21 * one_block + 2 * 16 * sizeof(ComplexF64)
+    smallest = KPM.kpm_2d_blocking(NH, NR, NC; workspace_bytes = minimum)
+    @test smallest.arr_size == 2
+    @test smallest.bytes == minimum
     @test_throws ArgumentError KPM.kpm_2d_blocking(
         NH,
         NR,
         NC;
-        workspace_bytes = 10 * one_block - 1,
+        workspace_bytes = minimum - 1,
     )
     explicit = KPM.kpm_2d_blocking(
         NH,
@@ -149,6 +142,79 @@ end
     )
     @test explicit.arr_size == 27
     @test explicit.right_block == 9
+
+    # The reported footprint is what the workspace allocates and what
+    # verbose prints.
+    for (K_left, K_right) in ((2, 1), (22, 4), (27, 9), (NC, 16))
+        bytes = KPM.kpm_2d_blocking(NH, NR, NC; arr_size = K_left, right_block = K_right).bytes
+        ws = KPM._kpm2d_workspace(NH, NR, K_left, K_right)
+        @test sum(length, ws) * sizeof(ComplexF64) == bytes
+    end
+    H = spdiagm(0 => fill(0.5 + 0.0im, NH))
+    ψ = KPM.random_phase_vectors(Xoshiro(808), NH, NR)
+    log = mktemp() do path, io
+        redirect_stdout(io) do
+            KPM.kpm_2d(H, H, H, 6, NR, NH; psi_in = ψ, arr_size = 5, right_block = 4, verbose = 1)
+        end
+        flush(io)
+        read(path, String)
+    end
+    bytes = KPM.kpm_2d_blocking(NH, NR, 6; arr_size = 5, right_block = 4).bytes
+    @test occursin("kpm_2d blocking: arr_size=5, right_block=4, workspace=$bytes bytes", log)
+end
+
+@testset "kpm_2d! takes no workspace arrays; the internal workspace is reusable" begin
+    rng = Xoshiro(809)
+    NH, NR, NC = 36, 3, 11
+    H, Jα, Jβ = _blocking_model(rng, 6)
+    H2 = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H2 ./= 1.2 * opnorm(H2)
+    ψl = KPM.random_phase_vectors(rng, NH, NR)
+    ψr = KPM.random_phase_vectors(rng, NH, NR)
+    ψl2 = KPM.random_phase_vectors(rng, NH, NR)
+    μ = zeros(ComplexF64, NC, NC)
+    # Each former keyword with a buffer the old method would have accepted at
+    # this blocking; the call must fail on the keyword itself, not later.
+    K_left, K_right = 4, 3
+    legacy = (
+        ψ0r = zeros(ComplexF64, NH, NR),
+        Jψ0r = zeros(ComplexF64, NH, NR),
+        JTnHJψr = zeros(ComplexF64, NH, NR, K_right),
+        ψall_r = zeros(ComplexF64, NH, NR, 3),
+        ψ0l = zeros(ComplexF64, NH, NR),
+        ψall_l = zeros(ComplexF64, NH, NR, K_left),
+        ψw = zeros(ComplexF64, NH, NR),
+        μblock = zeros(ComplexF64, K_right, K_left),
+    )
+    for name in keys(legacy)
+        kw = NamedTuple{(name,)}((legacy[name],))
+        err = try
+            KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl, ψr;
+                arr_size = K_left, right_block = K_right, kw...)
+            nothing
+        catch e
+            e
+        end
+        @test err isa MethodError && err.f === Core.kwcall && haskey(err.args[1], name)
+        @test occursin("unsupported keyword argument \"$name\"", sprint(showerror, err))
+    end
+    # NC = 1 and a wrong probe size throw before the output is touched.
+    sentinel = complex(7.0, -7.0)
+    fill!(μ, sentinel)
+    @test_throws ArgumentError KPM.kpm_2d!(H, Jα, Jβ, 1, NR, NH, μ, ψl, ψr)
+    @test_throws AssertionError KPM.kpm_2d!(H, Jα, Jβ, NC, NR, NH, μ, ψl[:, 1:2], ψr)
+    @test all(==(sentinel), μ)
+
+    # One workspace across calls that change H, both probes and the vertices:
+    # nothing carries over. Left tiles 4+4+3, right tiles 3+3+3+2.
+    ws = KPM._kpm2d_workspace(NH, NR, 4, 3)
+    foreach(buffer -> fill!(buffer, NaN), ws)
+    for (Hc, Ja, Jb, l, r) in
+        ((H, Jα, Jβ, ψl, ψr), (H2, Jα, Jβ, ψl, ψr), (H2, Jβ, Jα, ψl2, ψl), (H, Jα, Jβ, ψl, ψr))
+        fill!(μ, NaN)
+        KPM._kpm_2d_blocked!(Hc, Ja, Jb, NC, NR, NH, μ, l, r, ws, false, :NONE, 0)
+        @test μ ≈ _kpm2d_dense_reference(Hc, Ja, Jb, l, r, NC) rtol = 1e-12 atol = 1e-12
+    end
 end
 
 @testset "parity and mn_sym semantics" begin
@@ -235,8 +301,8 @@ end
 end
 
 # Counts column products with H, split by destination: the left chain writes
-# the K_left-slot block or the plain staging matrix ψw; the right and outer
-# rings have 3 slots, so K_left must not be 3.
+# the K_left-slot block; the right ring has 2 slots and the outer kpm_3d ring
+# 3, so K_left must be neither.
 struct _CountingH{M}
     A::M
     K_left::Int
@@ -247,7 +313,7 @@ _CountingH(A, K_left) = _CountingH(A, K_left, Ref(0), Ref(0))
 
 function _count_product!(op::_CountingH, y)
     P = y isa SubArray ? parent(y) : y
-    if P isa Matrix || (ndims(P) == 3 && size(P, 3) == op.K_left)
+    if ndims(P) == 3 && size(P, 3) == op.K_left
         op.left[] += size(y, 2)
     else
         op.other[] += size(y, 2)
@@ -388,6 +454,56 @@ end
     @test within(got2, ref2)
 end
 
+# Matrix-free operators: block products on any AbstractMatrix, column products
+# on any AbstractVector. This is the documented requirement.
+struct _BlockOp{M}
+    A::M
+end
+LinearAlgebra.mul!(Y::AbstractMatrix, op::_BlockOp, X::AbstractMatrix) = mul!(Y, op.A, X)
+LinearAlgebra.mul!(y::AbstractVector, op::_BlockOp, x::AbstractVector, α::Number, β::Number) =
+    mul!(y, op.A, x, α, β)
+
+# Operators whose block product needs a plain Matrix input: H accepts any
+# output, the vertex only Matrix × Matrix. Both are outside the requirement.
+struct _MatrixInputH{M}
+    A::M
+end
+LinearAlgebra.mul!(Y::AbstractMatrix, op::_MatrixInputH, X::Matrix) = mul!(Y, op.A, X)
+LinearAlgebra.mul!(
+    y::AbstractVector,
+    op::_MatrixInputH,
+    x::AbstractVector,
+    α::Number,
+    β::Number,
+) = mul!(y, op.A, x, α, β)
+struct _MatrixOnlyJ{M}
+    A::M
+end
+LinearAlgebra.mul!(Y::Matrix, op::_MatrixOnlyJ, X::Matrix) = mul!(Y, op.A, X)
+
+@testset "matrix-free operators" begin
+    rng = Xoshiro(810)
+    NH, NR, NC = 14, 3, 7
+    H = Matrix(Hermitian(randn(rng, ComplexF64, NH, NH)))
+    H ./= 1.2 * opnorm(H)
+    Jα, Jβ, Jγ = (randn(rng, ComplexF64, NH, NH) for _ = 1:3)
+    ψl = KPM.random_phase_vectors(rng, NH, NR)
+    ψr = KPM.random_phase_vectors(rng, NH, NR)
+    kw = (psi_in_l = ψl, psi_in_r = ψr, arr_size = 3, right_block = 2)
+
+    dense2 = KPM.kpm_2d(H, Jα, Jβ, NC, NR, NH; kw...)
+    @test KPM.kpm_2d(_BlockOp(H), _BlockOp(Jα), _BlockOp(Jβ), NC, NR, NH; kw...) == dense2
+    dense3 = KPM.kpm_3d(H, Jα, Jβ, Jγ, NC, NR, NH; kw...)
+    got3 = KPM.kpm_3d(_BlockOp(H), _BlockOp(Jα), _BlockOp(Jβ), _BlockOp(Jγ), NC, NR, NH; kw...)
+    @test got3 == dense3
+
+    # The left starter of kpm_2d multiplies H into a workspace view, and the
+    # right starter applies Jα (Jγ in kpm_3d) to a workspace view.
+    @test_throws MethodError KPM.kpm_2d(_MatrixInputH(H), Jα, Jβ, NC, NR, NH; kw...)
+    @test_throws MethodError KPM.kpm_2d(H, _MatrixOnlyJ(Jα), Jβ, NC, NR, NH; kw...)
+    @test_throws MethodError KPM.kpm_3d(H, Jα, Jβ, _MatrixOnlyJ(Jγ), NC, NR, NH; kw...)
+end
+
 @testset "kpm_1d and current dense references" begin
     rng = Xoshiro(805)
     NH, NR, NC = 20, 3, 24
@@ -422,37 +538,24 @@ end
     @test got_current ≈ ref_current rtol = 1e-12 atol = 1e-12
 end
 
-function _allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH)
-    return @allocated KPM.kpm_2d!(
-        H,
-        J,
-        J,
-        NC,
-        NR,
-        NH,
-        μ,
-        ψ;
-        ws...,
-        arr_size = size(ws.ψall_l, 3),
-        right_block = size(ws.JTnHJψr, 3),
-    )
-end
+_allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH) =
+    @allocated KPM._kpm_2d_blocked!(H, J, J, NC, NR, NH, μ, ψ, ψ, ws, false, :NONE, 0)
 
 # CPU-only: on the GPU device @allocated also counts host staging buffers.
-KPM.whichcore() || @testset "supplied-workspace allocation guard" begin
+KPM.whichcore() || @testset "reused-workspace allocation guard" begin
     # With K_left = 2 and K_right = 1 the number of block pairs is NC²/2, so
     # any per-block (or per-step) allocation shows up as growth in the
     # allocation count between NC = 32 and NC = 64; the per-call overhead
-    # (view arrays, kwargs) is NC-independent up to the μ-view maps.
+    # (view arrays) is NC-independent up to the μ-view maps.
     NH, NR = 4096, 2
     H = spdiagm(-1 => fill(0.1, NH - 1), 0 => fill(0.2, NH), 1 => fill(0.1, NH - 1))
     J = spdiagm(0 => ones(NH))
     ψ = KPM.random_phase_vectors(Xoshiro(806), NH, NR)
-    ws = _kpm2d_workspaces(NH, NR, 2, 1)
+    ws = KPM._kpm2d_workspace(NH, NR, 2, 1)
     alloc = Dict{Int,Int}()
     for NC in (32, 64)
         μ = zeros(ComplexF64, NC, NC)
-        KPM.kpm_2d!(H, J, J, NC, NR, NH, μ, ψ; ws...)
+        _allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH)
         alloc[NC] = _allocated_kpm2d!(H, J, μ, ψ, ws, NC, NR, NH)
     end
     @test alloc[64] < 1_000_000

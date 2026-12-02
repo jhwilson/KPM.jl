@@ -855,36 +855,6 @@ function _check_probe_normalization(psi_in, caller)
     return nothing
 end
 
-"""
-    _kpm2d_workspace(NH::Integer, NR::Integer;
-                     arr_size::Integer, right_block::Integer) -> NamedTuple
-
-Allocate the complete workspace keyword set consumed by `kpm_2d!` for an
-already resolved blocking (see [`kpm_2d_blocking`](@ref)).
-"""
-function _kpm2d_workspace(NH::Integer, NR::Integer; arr_size::Integer, right_block::Integer)
-    NH > 0 || throw(ArgumentError("_kpm2d_workspace: NH must be positive (got $NH)"))
-    NR > 0 || throw(ArgumentError("_kpm2d_workspace: NR must be positive (got $NR)"))
-    arr_size >= 2 || throw(
-        ArgumentError("_kpm2d_workspace: arr_size must be at least 2 (got $arr_size)"),
-    )
-    right_block >= 1 || throw(
-        ArgumentError(
-            "_kpm2d_workspace: right_block must be at least 1 (got $right_block)",
-        ),
-    )
-    return (
-        ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
-        Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
-        JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, right_block),
-        ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 3),
-        ψ0l = maybe_on_device_zeros(dt_cplx, NH, NR),
-        ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, arr_size),
-        ψw = maybe_on_device_zeros(dt_cplx, NH, NR),
-        μblock = maybe_on_device_zeros(dt_cplx, right_block, arr_size),
-    )
-end
-
 # Exact-trace odd-(n+m) stiffness moments vanish, at every q, when a unitary
 # S = W τ_y W' (W = diag(e^{iθ}, e^{-iθ}), a global Nambu phase) anticommutes
 # with H_BdG and commutes with J(±q). That needs a hole kinetic block equal to
@@ -1153,40 +1123,29 @@ function superfluid_stiffness(
         arr_size = arr_size,
         right_block = right_block,
     )
-    ws = _kpm2d_workspace(
-        NH,
-        NR_int;
-        arr_size = blocking.arr_size,
-        right_block = blocking.right_block,
-    )
+    ws = _kpm2d_workspace(NH, NR_int, blocking.arr_size, blocking.right_block)
     mu_sc = zeros(dt_cplx, NC_int, NC_int)
     mu_n = zeros(dt_cplx, NC_int, NC_int)
-    kpm_2d!(
-        Hs_sc,
-        Jq,
-        Jmq,
-        NC_int,
-        NR_int,
-        NH,
-        mu_sc,
-        psi_in;
-        ws...,
-        moment_parity = moment_parity,
-        verbose = verbose,
-    )
-    kpm_2d!(
-        Hs_n,
-        Jq,
-        Jmq,
-        NC_int,
-        NR_int,
-        NH,
-        mu_n,
-        psi_in;
-        ws...,
-        moment_parity = moment_parity,
-        verbose = verbose,
-    )
+    # `_kpm_2d_blocked!` expects placed operands (`kpm_2d!` places its own).
+    Jq_placed = _place_operator(Jq, dt_cplx, "superfluid_stiffness: Jq")
+    Jmq_placed = _place_operator(Jmq, dt_cplx, "superfluid_stiffness: Jmq")
+    for (Hs, mu) in ((Hs_sc, mu_sc), (Hs_n, mu_n))
+        _kpm_2d_blocked!(
+            _place_operator(Hs, dt_cplx, "superfluid_stiffness: Hs"),
+            Jq_placed,
+            Jmq_placed,
+            NC_int,
+            NR_int,
+            NH,
+            mu,
+            psi_in,
+            psi_in,
+            ws,
+            false, # mn_sym
+            moment_parity,
+            verbose,
+        )
+    end
     # Drop the reference; when it is reclaimed is up to the GC.
     ws = nothing
 
