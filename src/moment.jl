@@ -754,7 +754,7 @@ of total host memory (cgroup-limited where one applies; on a shared node
 without a cgroup set `KPM_WORKSPACE_BYTES` in the environment or pass
 `workspace_bytes`) or 50% of currently available device memory. The right
 block defaults to `min(NC, 16)`; the left block is the largest that fits
-`(arr_size + right_block + 4)` recurrence blocks plus the
+`(arr_size + right_block + 3)` recurrence blocks plus the
 `right_block × arr_size` result buffer in the budget, capped at `NC`. Explicit
 integer block sizes always take precedence and are not checked against the
 budget; with an explicit `arr_size` the automatic budget (environment or
@@ -796,10 +796,10 @@ function kpm_2d_blocking(
     else
         throw(ArgumentError("right_block must be :auto or a positive integer"))
     end
-    # Footprint: (K_left + K_right + 4) recurrence blocks plus the
+    # Footprint: (K_left + K_right + 3) recurrence blocks plus the
     # K_right × K_left GEMM result buffer, so each left slot costs
     # block_bytes + K_right * sizeof(dt_cplx).
-    base = (K_right + 4) * block_bytes
+    base = (K_right + 3) * block_bytes
     per_left = block_bytes + K_right * sizeof(dt_cplx)
     K_left = if arr_size === :auto
         K_left_max = fld(budget - base, per_left)
@@ -947,7 +947,6 @@ end
 # device. Its size is the footprint `kpm_2d_blocking` reports.
 function _kpm2d_workspace(NH::Integer, NR::Integer, K_left::Integer, K_right::Integer)
     return (
-        ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
         Jψ0r = maybe_on_device_zeros(dt_cplx, NH, NR),
         JTnHJψr = maybe_on_device_zeros(dt_cplx, NH, NR, K_right),
         ψall_r = maybe_on_device_zeros(dt_cplx, NH, NR, 2),
@@ -976,7 +975,7 @@ function _kpm_2d_blocked!(
     verbose,
     left_ready = false,
 )
-    (; ψ0r, Jψ0r, JTnHJψr, ψall_r, ψall_l, μblock) = ws
+    (; Jψ0r, JTnHJψr, ψall_r, ψall_l, μblock) = ws
     K_left = size(ψall_l, 3)
     K_right = size(JTnHJψr, 3)
     @assert !left_ready || K_left >= NC
@@ -990,7 +989,6 @@ function _kpm_2d_blocked!(
         )
     end
     fill!(μ, 0)
-    ψ0r .= maybe_to_device(psi_in_r)
 
     #mn_sym = false
     #if Jα ≡ Jβ
@@ -1014,8 +1012,10 @@ function _kpm_2d_blocked!(
         mul!(ψall_l_views[2], H, ψall_l_views[1])
     end
 
-    # right starter
-    mul!(Jψ0r, Jα, ψ0r)
+    # right starter; the probe is staged in right-ring slot 2, which the ring
+    # first writes at order n = 2
+    ψall_r_views[2] .= maybe_to_device(psi_in_r)
+    mul!(Jψ0r, Jα, ψall_r_views[2])
 
     reps = cld(NC, K_left)
     for rep = 1:reps

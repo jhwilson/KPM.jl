@@ -113,16 +113,16 @@ end
         workspace_bytes = 30 * one_block,
         right_block = 4,
     )
-    # footprint = (K_right + 4) blocks + K_left * (block + K_right * 16 B):
-    # base = 8 blocks = 15360 B, per_left = 1920 + 64 = 1984 B,
-    # fld(57600 - 15360, 1984) = 21
-    @test choice.arr_size == 21
+    # footprint = (K_right + 3) blocks + K_left * (block + K_right * 16 B):
+    # base = 7 blocks = 13440 B, per_left = 1920 + 64 = 1984 B,
+    # fld(57600 - 13440, 1984) = 22
+    @test choice.arr_size == 22
     @test choice.right_block == 4
-    @test choice.bytes == 8 * one_block + 21 * (one_block + 4 * sizeof(ComplexF64))
+    @test choice.bytes == 7 * one_block + 22 * (one_block + 4 * sizeof(ComplexF64))
     @test choice.bytes <= 30 * one_block
-    # Minimum at the default right_block = 16: (16 + 4) blocks plus two left
+    # Minimum at the default right_block = 16: (16 + 3) blocks plus two left
     # slots of one block and 16 result entries each.
-    minimum = 22 * one_block + 2 * 16 * sizeof(ComplexF64)
+    minimum = 21 * one_block + 2 * 16 * sizeof(ComplexF64)
     smallest = KPM.kpm_2d_blocking(NH, NR, NC; workspace_bytes = minimum)
     @test smallest.arr_size == 2
     @test smallest.bytes == minimum
@@ -145,7 +145,7 @@ end
 
     # The reported footprint is what the workspace allocates and what
     # verbose prints.
-    for (K_left, K_right) in ((2, 1), (21, 4), (27, 9), (NC, 16))
+    for (K_left, K_right) in ((2, 1), (22, 4), (27, 9), (NC, 16))
         bytes = KPM.kpm_2d_blocking(NH, NR, NC; arr_size = K_left, right_block = K_right).bytes
         ws = KPM._kpm2d_workspace(NH, NR, K_left, K_right)
         @test sum(length, ws) * sizeof(ComplexF64) == bytes
