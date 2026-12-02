@@ -450,7 +450,7 @@ function kpm_1d!(
     α_all = maybe_on_device_zeros(dt_cplx, NH, NR, 2),
 )
     @assert size(mu_all) == (NR, NC)
-    H = maybe_to_device(H, eltype(α_all))
+    H = _place_operator(H, eltype(α_all), "kpm_1d!: H")
 
     @assert (mod(NC, 2) == 0) "Invalid NC: NC should be even."
     NChalf = div(NC, 2)
@@ -531,7 +531,7 @@ function kpm_1d!(
 )
     @assert size(mu_all) == (NR, NC)
     @assert NC >= 2 "Invalid NC: NC should be at least 2."
-    H = maybe_to_device(H, eltype(α_all))
+    H = _place_operator(H, eltype(α_all), "kpm_1d!: H")
 
     @assert (size(psi_in_l) == (NH, NR)) "Invalid `psi_in_l` with size $(size(psi_in_l)). Expecting ($(NH), $(NR))"
     @assert (size(psi_in_r) == (NH, NR)) "Invalid `psi_in_r` with size $(size(psi_in_r)). Expecting ($(NH), $(NR))"
@@ -688,8 +688,8 @@ function kpm_1d_current!(
     Jα_psi = maybe_on_device_zeros(dt_cplx, NH, NR),
 )
     @assert size(mu_all) == (NR, NC)
-    H = maybe_to_device(H, dt_cplx)
-    Jα = maybe_to_device(Jα, dt_cplx)
+    H = _place_operator(H, dt_cplx, "kpm_1d_current!: H")
+    Jα = _place_operator(Jα, dt_cplx, "kpm_1d_current!: Jα")
 
     psi_in_size = size(psi_in)
     @assert (psi_in_size == (NH, NR)) "Invalid `psi_in` with size $(psi_in_size). Expecting $(NH), $(NR)"
@@ -940,6 +940,9 @@ function kpm_2d!(
     if !(moment_parity in (:NONE, :ODD, :EVEN))
         throw(ArgumentError("moment_parity=$(moment_parity) not understood."))
     end
+    H = _place_operator(H, dt_cplx, "kpm_2d!: H")
+    Jα = _place_operator(Jα, dt_cplx, "kpm_2d!: Jα")
+    Jβ = _place_operator(Jβ, dt_cplx, "kpm_2d!: Jβ")
     fill!(μ, 0)
 
     block_workspaces_supplied =
@@ -1013,6 +1016,7 @@ end
 
 # `left_ready`: ψall_l already holds T_0..T_{NC-1}(H) ψl from an earlier call
 # with the same H and ψl. Valid only for K_left ≥ NC (one left tile, no wrap).
+# H, Jα and Jβ arrive placed by the caller (`kpm_2d!`, `kpm_3d!`).
 function _kpm_2d_blocked!(
     H, Jα, Jβ, NC, NR, NH, μ, psi_in_l, psi_in_r, K_left, K_right, mn_sym, moment_parity, verbose, ψ0r, Jψ0r, JTnHJψr, ψall_r, ψ0l, ψall_l, ψw, μblock,
     left_ready = false,
@@ -1029,10 +1033,6 @@ function _kpm_2d_blocked!(
     #    mn_sym = true
     #    println("Jα and Jβ are identical. using m <-> n symmetry.")
     #end
-
-    H = maybe_to_device(H, dt_cplx)
-    Jα = maybe_to_device(Jα, dt_cplx)
-    Jβ = maybe_to_device(Jβ, dt_cplx)
 
     # generate all views
     ψall_l_views = map(x -> view(ψall_l, :, :, x), 1:K_left)
@@ -1175,6 +1175,11 @@ function kpm_3d!(
         "kpm_3d blocking: arr_size=$K_left, right_block=$K_right, inner workspace=$(blocking.bytes) bytes",
     )
 
+    H = _place_operator(H, dt_cplx, "kpm_3d!: H")
+    Jα = _place_operator(Jα, dt_cplx, "kpm_3d!: Jα")
+    Jβ = _place_operator(Jβ, dt_cplx, "kpm_3d!: Jβ")
+    Jγ = _place_operator(Jγ, dt_cplx, "kpm_3d!: Jγ")
+
     ψ0r .= maybe_to_device(psi_in_r)
     ψ0l .= maybe_to_device(psi_in_l)
     sub_ψ0r = maybe_on_device_zeros(dt_cplx, NH, NR)
@@ -1185,11 +1190,6 @@ function kpm_3d!(
     sub_ψall_l = maybe_on_device_zeros(dt_cplx, NH, NR, K_left)
     sub_ψw = maybe_on_device_zeros(dt_cplx, NH, NR)
     sub_μblock = maybe_on_device_zeros(dt_cplx, K_right, K_left)
-
-    H = maybe_to_device(H, dt_cplx)
-    Jα = maybe_to_device(Jα, dt_cplx)
-    Jβ = maybe_to_device(Jβ, dt_cplx)
-    Jγ = maybe_to_device(Jγ, dt_cplx)
 
     # ring of T_{p-1}(H) Jα ψr
     ψall_r_views = map(x -> view(ψall_r, :, :, x), 1:3)

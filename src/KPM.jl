@@ -31,9 +31,9 @@ include("frontend.jl")
 # The supported API. Every other name is internal and may change without
 # notice. The package exports nothing: call these as `KPM.name`.
 const PUBLIC_NAMES = (
-    # rescaling, probes, device query
+    # rescaling, probes, device query and transfer
     :rescale, :RescaledHamiltonian, :ScaledOperator, :spectral_radius, :normalizeH,
-    :random_phase_vectors, :whichcore,
+    :random_phase_vectors, :whichcore, :to_device,
     # typed moments
     :dos_moments, :DosMoments, :cond_moments, :ConductivityMoments, :current_moments,
     :CurrentMoments,

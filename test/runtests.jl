@@ -114,6 +114,10 @@ end
     include("chern_marker_test.jl")
 end
 
+@testset "device placement (device.jl, mock device)" begin
+    include("device_residence_test.jl")
+end
+
 @testset "public surface (KPM.PUBLIC_NAMES)" begin
     include("public_surface_test.jl")
 end

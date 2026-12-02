@@ -13,7 +13,9 @@
 #      regional modes) on the open Haldane flake, GPU vs CPU and vs FHS
 #   7. BdG: assembled device operator, onsite + pairing-channel SCF, and
 #      superfluid stiffness, each GPU vs CPU
-#   8. timing comparisons (informational)
+#   8. KPM.to_device: what moves, what throws, and the flag-placed entry
+#      points throwing for an operator that cannot move
+#   9. timing comparisons (informational)
 
 using Test
 using LinearAlgebra
@@ -160,7 +162,7 @@ end
     C = randn(rng, ComplexF64, NC, 3)
 
     # the action follows the residence of Hn: device CSR vs host sparse
-    Hn_dev = KPM.maybe_to_device(H, ComplexF64)
+    Hn_dev = KPM.to_device(H, ComplexF64)
     act_gpu = Array(KPM.chebyshev_action(Hn_dev, V, C))
     act_cpu = on_cpu(() -> KPM.chebyshev_action(H, V, C))
     @test act_gpu ≈ act_cpu atol = 1e-8
@@ -252,7 +254,7 @@ square_site(ix, iy, Lx, Ly) = mod1(ix, Lx) + (mod1(iy, Ly) - 1) * Lx
         Delta = fill(0.3 + 0.1im, 16),
         hole_convention = :conjugate,
     )
-    op_dev = KPM.maybe_to_device(op)
+    op_dev = KPM.to_device(op)
     @test !(op_dev isa KPM.BdGOperator)          # assembled + moved
     x = randn(Xoshiro(5), ComplexF64, 32)
     y_dev = Array(op_dev * CuArray(x))
@@ -294,7 +296,7 @@ end
     a = 2 * first(KPM.spectral_radius(op)) / (2 - 0.2)
     NC = 64
 
-    Hs_g = KPM.ScaledOperator(KPM.maybe_to_device(op), a, 0.0)
+    Hs_g = KPM.ScaledOperator(KPM.to_device(op), a, 0.0)
     rho_g, F_g = KPM.bdg_channel_moments(Hs_g, N, sites, directed, NC; batch_size = 16)
     Hs_c = KPM.ScaledOperator(op, a, 0.0)
     rho_c, F_c = KPM.bdg_channel_moments(Hs_c, N, sites, directed, NC; batch_size = 16)
@@ -402,6 +404,107 @@ end
     )
 end
 
+@testset "to_device placement contract on the device" begin
+    rng = Xoshiro(3)
+    NH = 64
+    H = spdiagm(1 => fill(-0.45, NH - 1), -1 => fill(-0.45, NH - 1))   # real
+    Hc = complex(H)
+
+    # what moves, with the requested element type
+    Hd = KPM.to_device(H, ComplexF64)
+    @test Hd isa CUSPARSE.CuSparseMatrixCSR{ComplexF64}
+    @test SparseMatrixCSC(Hd) ≈ Hc
+    @test KPM.to_device(H) isa CUSPARSE.CuSparseMatrixCSR{Float64}
+    @test KPM.to_device(Matrix(H), ComplexF64) isa CuMatrix{ComplexF64}
+    # resident operands: unchanged with matching eltype, refused otherwise
+    @test KPM.to_device(Hd, ComplexF64) === Hd
+    v = CuArray(rand(ComplexF64, 4))
+    @test KPM.to_device(v) === v
+    @test_throws ArgumentError KPM.to_device(Hd, Float64)
+    @test_throws ArgumentError KPM.to_device(v, ComplexF32)
+    # operands that cannot move
+    @test_throws ArgumentError KPM.to_device(Hermitian(Hc), ComplexF64)
+    @test_throws ArgumentError KPM.to_device(view(Hc, :, :), ComplexF64)
+    @test_throws ArgumentError KPM.to_device(Hc', ComplexF64)
+    @test_throws ArgumentError KPM.to_device(Hermitian(Hd), ComplexF64)
+    # a contiguous device view is a CuArray and passes; a strided one is a SubArray
+    Md = CuArray(Matrix(Hc))
+    vc = view(Md, :, 1:4)
+    @test vc isa CuArray && KPM.to_device(vc) === vc
+    @test_throws ArgumentError KPM.to_device(view(Md, 1:2:NH, :), ComplexF64)
+    # ScaledOperator: T names the wrapped storage; re-placement is the identity
+    for T in (Float32, ComplexF32)
+        S1 = KPM.to_device(KPM.ScaledOperator(SparseMatrixCSC{T}(H), 2.0, 0.0), T)
+        @test S1.op isa CUSPARSE.CuSparseMatrixCSR{T}
+        @test KPM.to_device(S1) === S1
+    end
+    # internal data paths keep moving sparse data, as before to_device existed
+    @test KPM.maybe_to_device(H, ComplexF64) isa CUSPARSE.CuSparseMatrixCSR{ComplexF64}
+
+    # BdG: sparse h assembles and moves; dense h throws; ScaledOperator recurses
+    h, pos, disp = square_model(4, 4)
+    kw = (mu = -0.4, U = 2.0, n = fill(0.5, 16), Delta = fill(0.3 + 0.1im, 16))
+    op = KPM.BdGOperator(h; kw...)
+    S = KPM.to_device(KPM.ScaledOperator(op, 4.0, 0.0))
+    @test S isa KPM.ScaledOperator
+    @test S.op isa CUSPARSE.CuSparseMatrixCSR{ComplexF64}
+    op_dense = KPM.BdGOperator(Matrix(h); kw...)
+    @test_throws ArgumentError KPM.to_device(op_dense)
+    # a supplied Hs that cannot move is refused before any recurrence
+    @test_throws ArgumentError KPM.diamagnetic_term(
+        op,
+        pos;
+        disp = disp,
+        beta = 4.0,
+        NC = 16,
+        NR = 2,
+        volume = 16.0,
+        a = 8.0,
+        Hs = KPM.ScaledOperator(Hermitian(KPM.bdg_assemble(op)), 8.0, 0.0),
+    )
+
+    # flag-placed entry points throw for an operator that cannot move ...
+    mu = zeros(ComplexF64, 1, 8)
+    @test_throws ArgumentError KPM.kpm_1d!(Hermitian(Hc), 8, 1, NH, mu)
+    @test_throws ArgumentError KPM.kpm_1d!(KPM.to_device(H), 8, 1, NH, mu)   # Float64 CSR
+    μ2 = zeros(ComplexF64, 8, 8)
+    @test_throws ArgumentError KPM.kpm_2d!(Hc, Hermitian(Hc), Hc, 8, 1, NH, μ2)
+    h_herm = KPM.RescaledHamiltonian(Hermitian(Hc), 2.0, 0.0)
+    psi0 = normalize(randn(rng, ComplexF64, NH))
+    err = try
+        KPM.evolve(h_herm, psi0, 1.0)
+    catch e
+        e
+    end
+    @test err isa ArgumentError && occursin("evolve!", err.msg)
+    @test_throws ArgumentError KPM.superfluid_stiffness(
+        op_dense,
+        pos,
+        [0.0, pi / 2];
+        beta = 4.0,
+        eta = 0.2,
+        disp = disp,
+        NC = 16,
+        NR = 2,
+        volume = 16.0,
+    )
+    # ... while a resident ComplexF64 operator runs, and the caller-placed
+    # evolve! runs the same Hermitian operator on the host
+    probes = KPM.random_phase_vectors(Xoshiro(1), NH, 2)
+    mu_dev = KPM.kpm_1d(Hd, 16, 2, NH; psi_in = copy(probes))
+    mu_host = on_cpu(() -> KPM.kpm_1d(Hc, 16, 2, NH; psi_in = copy(probes)))
+    @test mu_dev ≈ mu_host atol = 1e-10
+    out = zeros(ComplexF64, NH, 1, 1)
+    KPM.evolve!(out, Hermitian(Hc), 2.0, 0.0, reshape(psi0, :, 1), [1.0])
+    out_ref = on_cpu(() -> KPM.evolve(KPM.RescaledHamiltonian(Hc, 2.0, 0.0), psi0, 1.0))
+    @test vec(out) ≈ out_ref atol = 1e-10
+
+    # the SCF keeps its host stay for an operator it cannot place
+    op_scf = KPM.BdGOperator(Matrix(h); kw...)
+    res = KPM.bdg_solve!(op_scf; beta = 4.0, NC = 64, maxiter = 2, tol_delta = 1e-14)
+    @test res isa KPM.BdGSCFResult
+end
+
 println("\n== timing: BdG moments, 64x64 square lattice, NC = 256 ==")
 let
     Lx, Ly = 64, 64
@@ -418,7 +521,7 @@ let
     NC = 256
     a = 2 * first(KPM.spectral_radius(op)) / (2 - 0.2)
 
-    Hs_g = KPM.ScaledOperator(KPM.maybe_to_device(op), a, 0.0)
+    Hs_g = KPM.ScaledOperator(KPM.to_device(op), a, 0.0)
     KPM.bdg_site_moments(Hs_g, N, 1:128, NC)                      # warm-up
     t_gpu = @elapsed KPM.bdg_site_moments(Hs_g, N, 1:N, NC)
     Hs_c = KPM.ScaledOperator(op, a, 0.0)

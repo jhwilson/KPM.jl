@@ -791,6 +791,11 @@ as the sum-rule reference for a reconstructed spectral function.
 """
 spectral_weights(m::GreenMoments) = m.mu[1, :]
 
+const _TYPED_PLACEMENT_HINT =
+    ". A host operator that cannot move (a wrapper or a matrix-free operator) runs " *
+    "on the host through the caller-placed KPM.evolve! or KPM.chebyshev_action!; " *
+    "pass a device matrix unwrapped, with both triangles stored"
+
 """
     evolve(h::RescaledHamiltonian, psi0, t::Real; NC=0, tol=1e-12, check_every=16, verbose=0)
     evolve(h::RescaledHamiltonian, psi0, ts::AbstractVector{<:Real}; ...)
@@ -814,9 +819,11 @@ vector. Returns a plain host array of states, dropping singleton axes:
 `NH`, `NH × NR`, `NH × NT`, or `NH × NR × NT`. All requested times share one
 Chebyshev recurrence with `NT` accumulators (`NT` extra state blocks of
 memory; loop over scalar calls instead if that is the binding constraint).
-For plain dense/sparse `h.H` the recurrence runs on the active device;
-operators without device-transfer methods (e.g. `Hermitian`/`Symmetric`
-wrappers) stay on the host, workspaces following the operator. Propagation
+`h.H` is placed on the active device with [`to_device`](@ref), and the
+workspaces are allocated where the placed operator lives. With a GPU active,
+an `h.H` that cannot move (a `SubArray`, `Hermitian` or `Symmetric` wrapper,
+a matrix-free operator) throws an `ArgumentError`; for such a host operator,
+[`evolve!`](@ref) runs it on the host. Propagation
 is rejected by the relative stability guard of [`chebyshev_action!`](@ref)
 when the recurrence grows unstably in the propagated states (a symptom of a
 rescaled spectrum outside the Chebyshev domain; the guard sees only the
@@ -836,7 +843,7 @@ function evolve(
         throw(ArgumentError("psi0 has $(size(psi0, 1)) rows; expected NH = $NH"))
     isempty(ts) && throw(ArgumentError("ts must not be empty"))
     psi_mat = psi0 isa AbstractVector ? reshape(psi0, :, 1) : psi0
-    Hd = maybe_to_device(h.H, dt_cplx)
+    Hd = _place_operator(h.H, dt_cplx, "evolve", _TYPED_PLACEMENT_HINT)
     out = device_zeros_of(Hd, dt_cplx, NH, size(psi_mat, 2), length(ts))
     evolve!(
         out,
@@ -877,8 +884,11 @@ deliberately **not** idempotent — a Fermi–Dirac operator, not a subspace
 projector. Coefficients come from [`fermi_coefficients`](@ref) (see there
 for the required-`NC` policy and kernel choice), the action from
 [`chebyshev_action!`](@ref), which also supplies the recurrence stability
-guard and device residence: the recurrence runs on the active device for
-plain dense/sparse `h.H`.
+guard. `h.H` is placed on the active device with [`to_device`](@ref), and
+the workspaces are allocated where the placed operator lives; with a GPU
+active, an `h.H` that cannot move throws an `ArgumentError`, and for such a
+host operator [`chebyshev_action!`](@ref) with these coefficients runs it on
+the host.
 """
 function fermi_projector(
     h::RescaledHamiltonian,
@@ -894,7 +904,7 @@ function fermi_projector(
     size(V, 1) == NH || throw(ArgumentError("V has $(size(V, 1)) rows; expected NH = $NH"))
     Vmat = V isa AbstractVector ? reshape(V, :, 1) : V
     C = fermi_coefficients(h.a, h.b, Ef; beta = beta, NC = NC, kernel = kernel)
-    Hd = maybe_to_device(h.H, dt_cplx)
+    Hd = _place_operator(h.H, dt_cplx, "fermi_projector", _TYPED_PLACEMENT_HINT)
     out = device_zeros_of(Hd, dt_cplx, NH, size(Vmat, 2))
     chebyshev_action!(out, Hd, Vmat, C; check_every = check_every, verbose = verbose)
     out_host = maybe_to_host(out)
@@ -930,7 +940,9 @@ the Fermi--Dirac operator is not idempotent, while its bulk average still
 tracks `C` for temperatures well below the gap. Cost is two `NC`-step
 recurrences per `batch_size` sites (five complex `NH × batch_size` device
 workspaces, ≈ `80·NH·batch_size` bytes); for a regional average that does not need
-every site, see [`chern_marker_region`](@ref).
+every site, see [`chern_marker_region`](@ref). `h.H` is placed on the active
+device with [`to_device`](@ref): with a GPU active, an `h.H` that cannot move
+throws an `ArgumentError`.
 """
 function chern_marker(
     h::RescaledHamiltonian,
@@ -955,7 +967,7 @@ function chern_marker(
     batch_size >= 1 || throw(ArgumentError("batch_size must be >= 1"))
 
     C = fermi_coefficients(h.a, h.b, Ef; beta = beta, NC = NC, kernel = kernel)
-    Hd = maybe_to_device(h.H, dt_cplx)
+    Hd = _place_operator(h.H, dt_cplx, "chern_marker", _TYPED_PLACEMENT_HINT)
     xd = to_device_of(Hd, Vector{dt_real}(x))
     yd = to_device_of(Hd, Vector{dt_real}(y))
 
@@ -1012,7 +1024,8 @@ average the probes first. Probes come from
 Cost is two `NC`-step recurrences per `batch_size` probes — independent of
 `|R|` — so this replaces `|R|` deterministic site columns with `NR` probes;
 for small regions the deterministic mode (`sites = region`, then `sum`) is
-both exact and cheaper.
+both exact and cheaper. Device placement of `h.H` is as in
+[`chern_marker`](@ref).
 """
 function chern_marker_region(
     h::RescaledHamiltonian,
@@ -1041,7 +1054,7 @@ function chern_marker_region(
     batch_size >= 1 || throw(ArgumentError("batch_size must be >= 1"))
 
     C = fermi_coefficients(h.a, h.b, Ef; beta = beta, NC = NC, kernel = kernel)
-    Hd = maybe_to_device(h.H, dt_cplx)
+    Hd = _place_operator(h.H, dt_cplx, "chern_marker_region", _TYPED_PLACEMENT_HINT)
     xd = to_device_of(Hd, Vector{dt_real}(x))
     yd = to_device_of(Hd, Vector{dt_real}(y))
 
